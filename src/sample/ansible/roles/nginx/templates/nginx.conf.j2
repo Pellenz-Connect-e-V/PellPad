@@ -1,0 +1,12 @@
+user www-data;
+worker_processes {{ nginx_worker_processes }};
+
+events { worker_connections 512; }
+
+http {
+  server {
+    listen {{ http_port }};
+    server_name {{ server_name }};
+    root /var/www/html;
+  }
+}

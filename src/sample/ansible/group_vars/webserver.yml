@@ -1,0 +1,3 @@
+---
+server_name: wiki.example.org
+nginx_worker_processes: 2

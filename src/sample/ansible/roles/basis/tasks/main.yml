@@ -1,0 +1,8 @@
+---
+- name: Grundpakete installieren
+  ansible.builtin.package:
+    name:
+      - vim
+      - htop
+      - git
+    state: present

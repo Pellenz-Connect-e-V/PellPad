@@ -1,0 +1,1310 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use serde::Serialize;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// Git executable: PATH first, then the usual install places, then the PortableGit
+/// that the PellPad installer unpacks when no Git was found.
+fn git_exe() -> &'static PathBuf {
+    static EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| {
+        let name = if cfg!(windows) { "git.exe" } else { "git" };
+        if let Some(p) = std::env::var_os("PATH") {
+            for d in std::env::split_paths(&p) {
+                if d.join(name).is_file() { return d.join(name); }
+            }
+        }
+        let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
+        let cands = [
+            env("ProgramFiles").map(|p| p.join("Git\\cmd\\git.exe")),
+            env("ProgramW6432").map(|p| p.join("Git\\cmd\\git.exe")),
+            env("LOCALAPPDATA").map(|p| p.join("Programs\\Git\\cmd\\git.exe")),
+            env("LOCALAPPDATA").map(|p| p.join("PellPad\\git\\cmd\\git.exe")),
+        ];
+        cands.into_iter().flatten().find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("git"))
+    })
+}
+
+fn git_command() -> Command { Command::new(git_exe()) }
+
+struct GitOut {
+    ok: bool,
+    stdout: String,
+    stderr: String,
+}
+
+fn run_git(root: &Path, args: &[&str]) -> Result<GitOut, String> {
+    let mut c = git_command();
+    c.arg("-c")
+        .arg("core.quotepath=off")
+        .args(args)
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = c
+        .output()
+        .map_err(|e| format!("Git konnte nicht gestartet werden. Ist Git installiert? ({e})"))?;
+    Ok(GitOut {
+        ok: out.status.success(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    })
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    let o = run_git(root, args)?;
+    if o.ok {
+        Ok(o.stdout)
+    } else {
+        Err(format!("{}\n{}", o.stderr.trim(), o.stdout.trim()).trim().to_string())
+    }
+}
+
+/// Resolve a repo-relative path and refuse anything that escapes the repo.
+fn safe_path(root: &str, rel: &str) -> Result<PathBuf, String> {
+    let rel_path = Path::new(rel);
+    if rel.is_empty() || rel_path.is_absolute() {
+        return Err("Ungültiger Pfad".into());
+    }
+    for c in rel_path.components() {
+        match c {
+            Component::Normal(_) => {}
+            _ => return Err("Pfad außerhalb des Repositorys ist nicht erlaubt".into()),
+        }
+    }
+    let first = rel_path.components().next();
+    if let Some(Component::Normal(f)) = first {
+        if f.to_string_lossy().eq_ignore_ascii_case(".git") {
+            return Err("Zugriff auf .git ist nicht erlaubt".into());
+        }
+    }
+    Ok(Path::new(root).join(rel_path))
+}
+
+fn is_md(p: &str) -> bool {
+    let l = p.to_lowercase();
+    l.ends_with(".md") || l.ends_with(".markdown") || l.ends_with(".txt")
+}
+
+/// Files of an Ansible repository: YAML, Jinja templates, ansible.cfg / ini inventories,
+/// and extensionless inventory files (`hosts`, anything below inventory/ or inventories/).
+fn is_ansible(p: &str) -> bool {
+    let l = p.to_lowercase();
+    if [".yml", ".yaml", ".j2", ".cfg", ".ini"].iter().any(|e| l.ends_with(e)) {
+        return true;
+    }
+    let name = l.rsplit('/').next().unwrap_or(&l);
+    !name.contains('.')
+        && (name == "hosts" || l.split('/').any(|seg| seg == "inventory" || seg == "inventories"))
+}
+
+fn is_editable(p: &str) -> bool {
+    is_md(p) || is_ansible(p)
+}
+
+fn require_md(rel: &str) -> Result<(), String> {
+    if is_editable(rel) {
+        Ok(())
+    } else {
+        Err("Dieser Dateityp kann in PellPad nicht bearbeitet werden".into())
+    }
+}
+
+/// Does this look like an Ansible project?
+#[tauri::command]
+async fn detect_ansible(root: String) -> bool {
+    let r = Path::new(&root);
+    let marks = ["ansible.cfg", "roles", "playbooks", "inventory", "inventories", "group_vars", "host_vars", "site.yml"];
+    if marks.iter().any(|n| r.join(n).exists()) { return true; }
+    // Also an Ansible project in a direct subfolder (e.g. "ansible/") of a mixed repo.
+    fs::read_dir(r).into_iter().flatten().flatten().any(|e| {
+        let p = e.path();
+        p.is_dir() && !e.file_name().to_string_lossy().starts_with('.')
+            && ["ansible.cfg", "site.yml", "playbooks"].iter().any(|n| p.join(n).exists())
+    })
+}
+
+/// Creates the sample repository (Documents\PellPad) from the files the frontend ships.
+/// Never overwrites: an existing non-empty folder is returned as is if it is a Git repo.
+#[tauri::command]
+async fn create_sample(app: tauri::AppHandle, files: Vec<(String, Vec<u8>)>) -> Result<String, String> {
+    use tauri::Manager;
+    #[allow(unused_mut)]
+    let mut docs = app.path().document_dir().map_err(|e| e.to_string())?;
+    #[cfg(debug_assertions)]
+    if let Ok(d) = std::env::var("PELLPAD_SAMPLE_DIR") { docs = PathBuf::from(d); }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dir = docs.join("PellPad");
+        let mut n = 2;
+        while dir.exists() && fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(true) {
+            if dir.join(".git").exists() && dir.join("wiki").exists() { return Ok(dir.to_string_lossy().into_owned()); }
+            dir = docs.join(format!("PellPad {n}"));
+            n += 1;
+        }
+        for (rel, data) in &files {
+            let p = Path::new(rel);
+            if p.is_absolute() || p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+                return Err(format!("Ungültiger Pfad im Beispiel: {rel}"));
+            }
+            let target = dir.join(p);
+            if let Some(parent) = target.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+            fs::write(&target, data).map_err(|e| e.to_string())?;
+        }
+        git(&dir, &["init", "-b", "main"])?;
+        git(&dir, &["add", "-A"])?;
+        let mut c = git_command();
+        c.args(["-c", "core.quotepath=off", "commit", "-q", "-m", "PellPad-Beispiel"])
+            .current_dir(&dir)
+            .env("GIT_AUTHOR_NAME", "PellPad").env("GIT_AUTHOR_EMAIL", "beispiel@pellpad.local")
+            .env("GIT_COMMITTER_NAME", "PellPad").env("GIT_COMMITTER_EMAIL", "beispiel@pellpad.local");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        let out = c.output().map_err(|e| e.to_string())?;
+        if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).into_owned()); }
+        Ok(dir.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn has_staged(root: &Path, paths: &[&str]) -> Result<bool, String> {
+    let mut args = vec!["diff", "--cached", "--quiet", "--"];
+    args.extend_from_slice(paths);
+    let o = run_git(root, &args)?;
+    Ok(!o.ok)
+}
+
+fn commit_paths(root: &Path, message: &str, paths: &[&str]) -> Result<bool, String> {
+    let mut add = vec!["add", "-A", "--"];
+    add.extend_from_slice(paths);
+    git(root, &add)?;
+    if !has_staged(root, paths)? {
+        return Ok(false);
+    }
+    let mut args = vec!["commit", "-q", "-m", message, "--"];
+    args.extend_from_slice(paths);
+    git(root, &args).map_err(|e| {
+        if e.contains("Please tell me who you are") || e.contains("user.email") {
+            "Git kennt deinen Namen/E-Mail noch nicht. Bitte einmalig ausführen:\n\
+             git config --global user.name \"Dein Name\"\n\
+             git config --global user.email \"du@example.com\""
+                .to_string()
+        } else {
+            e
+        }
+    })?;
+    Ok(true)
+}
+
+fn is_network_error(e: &str) -> bool {
+    let l = e.to_lowercase();
+    [
+        "could not resolve host",
+        "unable to access",
+        "failed to connect",
+        "connection timed out",
+        "connection refused",
+        "could not read from remote",
+        "network is unreachable",
+        "operation timed out",
+        "ssh: connect to host",
+        "temporary failure in name resolution",
+    ]
+    .iter()
+    .any(|k| l.contains(k))
+}
+
+fn is_auth_error(e: &str) -> bool {
+    let l = e.to_lowercase();
+    l.contains("authentication failed")
+        || l.contains("permission denied")
+        || l.contains("terminal prompts disabled")
+        || l.contains("403")
+}
+
+// ---------------------------------------------------------------------------
+// Data folder: %APPDATA%\PellPad (installed). Debug builds keep it next to the .exe
+// so the test app never touches the real settings.
+// ---------------------------------------------------------------------------
+
+fn data_dir() -> Option<PathBuf> {
+    let dir = if cfg!(debug_assertions) {
+        std::env::current_exe().ok()?.parent()?.join("PellPad-data")
+    } else {
+        PathBuf::from(std::env::var_os("APPDATA")?).join("PellPad")
+    };
+    fs::create_dir_all(&dir).ok()?;
+    let probe = dir.join(".write-test");
+    fs::write(&probe, b"ok").ok()?;
+    let _ = fs::remove_file(probe);
+    Some(dir)
+}
+
+#[tauri::command]
+async fn get_settings() -> serde_json::Value {
+    data_dir()
+        .and_then(|d| fs::read_to_string(d.join("settings.json")).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(serde_json::json!({}))
+}
+
+#[tauri::command]
+async fn set_settings(settings: serde_json::Value) -> Result<(), String> {
+    let d = data_dir().ok_or("Einstellungsordner ist nicht beschreibbar")?;
+    let s = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    fs::write(d.join("settings.json"), s).map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Repo & files
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn open_repo(path: String) -> Result<String, String> {
+    let p = Path::new(&path);
+    if !p.is_dir() {
+        return Err("Ordner existiert nicht".into());
+    }
+    match git(p, &["rev-parse", "--show-toplevel"]) {
+        Ok(top) => Ok(top.trim().replace('\\', "/")),
+        Err(_) => Err("Dieser Ordner ist kein Git-Repository.".into()),
+    }
+}
+
+#[tauri::command]
+async fn clone_repo(url: String, parent: String) -> Result<String, String> {
+    let url = url.trim().to_string();
+    if url.is_empty() || url.starts_with('-') {
+        return Err("Ungültige URL".into());
+    }
+    let name = url
+        .trim_end_matches('/')
+        .trim_end_matches(".git")
+        .rsplit(|c| c == '/' || c == ':')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("repo")
+        .to_string();
+    let dest = Path::new(&parent).join(&name);
+    if dest.exists() {
+        return Err(format!("Der Ordner \"{name}\" existiert dort bereits."));
+    }
+    let dest_s = dest.to_string_lossy().to_string();
+    git(Path::new(&parent), &["clone", "--", &url, &dest_s]).map_err(|e| {
+        if is_auth_error(&e) {
+            format!("Anmeldung fehlgeschlagen. Prüfe deine Git-Zugangsdaten.\n\n{e}")
+        } else {
+            e
+        }
+    })?;
+    Ok(dest_s.replace('\\', "/"))
+}
+
+#[tauri::command]
+async fn list_files(root: String, ansible: Option<bool>) -> Result<Vec<String>, String> {
+    let ansible = ansible.unwrap_or(false);
+    let r = Path::new(&root);
+    let out = git(r, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
+    let mut files: Vec<String> = out
+        .split('\0')
+        .filter(|f| !f.is_empty() && (is_md(f) || (ansible && is_ansible(f))))
+        .filter(|f| r.join(f).is_file())
+        .map(|s| s.to_string())
+        .collect();
+    files.sort_by_key(|a| a.to_lowercase());
+    files.dedup();
+    Ok(files)
+}
+
+#[tauri::command]
+async fn read_file(root: String, rel: String) -> Result<String, String> {
+    require_md(&rel)?;
+    let p = safe_path(&root, &rel)?;
+    let bytes = fs::read(&p).map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[derive(Serialize)]
+struct SaveResult {
+    committed: bool,
+}
+
+#[tauri::command]
+async fn save_file(
+    root: String,
+    rel: String,
+    content: String,
+    message: Option<String>,
+) -> Result<SaveResult, String> {
+    require_md(&rel)?;
+    let p = safe_path(&root, &rel)?;
+    fs::write(&p, content.as_bytes()).map_err(|e| e.to_string())?;
+    let msg = message
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| format!("Update {rel}"));
+    let committed = commit_paths(Path::new(&root), &msg, &[&rel])?;
+    Ok(SaveResult { committed })
+}
+
+#[tauri::command]
+async fn create_file(root: String, rel: String, content: Option<String>) -> Result<(), String> {
+    require_md(&rel)?;
+    let p = safe_path(&root, &rel)?;
+    if p.exists() {
+        return Err("Die Datei existiert bereits.".into());
+    }
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let title = Path::new(&rel)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let initial = match content {
+        Some(c) => c,
+        None if rel.to_lowercase().ends_with(".yml") || rel.to_lowercase().ends_with(".yaml") => "---\n".into(),
+        None if !is_md(&rel) || rel.to_lowercase().ends_with(".txt") => String::new(),
+        None => format!("# {title}\n"),
+    };
+    fs::write(&p, initial).map_err(|e| e.to_string())?;
+    commit_paths(Path::new(&root), &format!("Neue Datei {rel}"), &[&rel])?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn rename_file(root: String, from: String, to: String) -> Result<(), String> {
+    require_md(&from)?;
+    require_md(&to)?;
+    let a = safe_path(&root, &from)?;
+    let b = safe_path(&root, &to)?;
+    if b.exists() {
+        return Err("Am Ziel existiert bereits eine Datei.".into());
+    }
+    if let Some(parent) = b.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::rename(&a, &b).map_err(|e| e.to_string())?;
+    commit_paths(
+        Path::new(&root),
+        &format!("Umbenannt {from} -> {to}"),
+        &[&from, &to],
+    )?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn delete_file(root: String, rel: String) -> Result<(), String> {
+    require_md(&rel)?;
+    let p = safe_path(&root, &rel)?;
+    fs::remove_file(&p).map_err(|e| e.to_string())?;
+    // Untracked files have nothing to commit; tracked ones stay in history.
+    let _ = commit_paths(Path::new(&root), &format!("Gelöscht {rel}"), &[&rel]);
+    Ok(())
+}
+
+#[tauri::command]
+async fn save_asset(root: String, md_rel: String, name: String, data: Vec<u8>) -> Result<String, String> {
+    let md_dir = Path::new(&md_rel).parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let clean: String = name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '-' })
+        .collect();
+    let clean = if clean.trim_matches('.').is_empty() { "bild.png".to_string() } else { clean };
+    let stem = Path::new(&clean).file_stem().unwrap().to_string_lossy().to_string();
+    let ext = Path::new(&clean).extension().map(|e| e.to_string_lossy().to_string()).unwrap_or("png".into());
+    let mut i = 0;
+    let rel_in_md = loop {
+        let n = if i == 0 { format!("{stem}.{ext}") } else { format!("{stem}-{i}.{ext}") };
+        let candidate = md_dir.join("assets").join(&n);
+        let cand_s = candidate.to_string_lossy().replace('\\', "/");
+        if !safe_path(&root, &cand_s)?.exists() {
+            break (format!("assets/{n}"), cand_s);
+        }
+        i += 1;
+    };
+    let full = safe_path(&root, &rel_in_md.1)?;
+    fs::create_dir_all(full.parent().unwrap()).map_err(|e| e.to_string())?;
+    fs::write(&full, &data).map_err(|e| e.to_string())?;
+    commit_paths(Path::new(&root), &format!("Bild {}", rel_in_md.1), &[&rel_in_md.1])?;
+    Ok(rel_in_md.0)
+}
+
+#[derive(Serialize)]
+struct SearchHit {
+    file: String,
+    line: u32,
+    text: String,
+}
+
+#[tauri::command]
+async fn search(root: String, query: String) -> Result<Vec<SearchHit>, String> {
+    if query.trim().is_empty() {
+        return Ok(vec![]);
+    }
+    let o = run_git(
+        Path::new(&root),
+        &["grep", "-n", "-I", "-i", "-F", "--untracked", "-e", &query, "--", "*.md", "*.markdown", "*.txt", "*.yml", "*.yaml", "*.j2", "*.cfg", "*.ini"],
+    )?;
+    let hits = o
+        .stdout
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.splitn(3, ':');
+            let file = it.next()?.to_string();
+            let line = it.next()?.parse().ok()?;
+            let text: String = it.next()?.trim().chars().take(160).collect();
+            Some(SearchHit { file, line, text })
+        })
+        .take(200)
+        .collect();
+    Ok(hits)
+}
+
+// ---------------------------------------------------------------------------
+// History
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct LogEntry {
+    hash: String,
+    date: String,
+    author: String,
+    message: String,
+}
+
+#[tauri::command]
+async fn file_history(root: String, rel: String) -> Result<Vec<LogEntry>, String> {
+    safe_path(&root, &rel)?;
+    let out = git(
+        Path::new(&root),
+        &[
+            "log",
+            "-n",
+            "100",
+            "--follow",
+            "--date=format:%d.%m.%Y %H:%M",
+            "--format=%h%x1f%ad%x1f%an%x1f%s",
+            "--",
+            &rel,
+        ],
+    )
+    .unwrap_or_default();
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let p: Vec<&str> = l.split('\x1f').collect();
+            (p.len() == 4).then(|| LogEntry {
+                hash: p[0].into(),
+                date: p[1].into(),
+                author: p[2].into(),
+                message: p[3].into(),
+            })
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn file_at(root: String, rel: String, hash: String) -> Result<String, String> {
+    safe_path(&root, &rel)?;
+    if !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Ungültiger Commit".into());
+    }
+    // --follow may have crossed renames; find the path as of that commit.
+    let r = Path::new(&root);
+    let spec = format!("{hash}:{rel}");
+    match git(r, &["show", &spec]) {
+        Ok(s) => Ok(s),
+        Err(_) => {
+            let names = git(r, &["show", "--name-only", "--format=", &hash])?;
+            let candidate = names.lines().find(|n| is_editable(n)).ok_or("Version nicht gefunden")?;
+            git(r, &["show", &format!("{hash}:{candidate}")])
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Status & sync
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Default)]
+struct Status {
+    branch: String,
+    upstream: Option<String>,
+    ahead: u32,
+    behind: u32,
+    has_remote: bool,
+    uncommitted: Vec<String>,
+}
+
+fn read_status(root: &Path) -> Result<Status, String> {
+    let out = git(root, &["status", "--porcelain=v2", "--branch", "--untracked-files=all"])?;
+    let mut s = Status::default();
+    for line in out.lines() {
+        if let Some(v) = line.strip_prefix("# branch.head ") {
+            s.branch = v.to_string();
+        } else if let Some(v) = line.strip_prefix("# branch.upstream ") {
+            s.upstream = Some(v.to_string());
+        } else if let Some(v) = line.strip_prefix("# branch.ab ") {
+            for part in v.split_whitespace() {
+                if let Some(n) = part.strip_prefix('+') {
+                    s.ahead = n.parse().unwrap_or(0);
+                } else if let Some(n) = part.strip_prefix('-') {
+                    s.behind = n.parse().unwrap_or(0);
+                }
+            }
+        } else if !line.starts_with('#') {
+            let path = match line.chars().next() {
+                Some('1') => line.splitn(9, ' ').nth(8),
+                Some('2') => line.splitn(10, ' ').nth(9).and_then(|p| p.split('\t').next()),
+                Some('?') => line.get(2..),
+                Some('u') => line.splitn(11, ' ').nth(10),
+                _ => None,
+            };
+            if let Some(p) = path {
+                if is_editable(p) {
+                    s.uncommitted.push(p.to_string());
+                }
+            }
+        }
+    }
+    s.has_remote = !git(root, &["remote"])?.trim().is_empty();
+    Ok(s)
+}
+
+#[tauri::command]
+async fn status(root: String) -> Result<Status, String> {
+    read_status(Path::new(&root))
+}
+
+#[derive(Serialize)]
+struct SyncResult {
+    /// ok | offline | conflict | noremote | auth | error
+    state: String,
+    message: String,
+    conflicts: Vec<String>,
+    pulled: bool,
+    status: Status,
+}
+
+fn conflicted_files(root: &Path) -> Vec<String> {
+    git(root, &["diff", "--name-only", "--diff-filter=U"])
+        .unwrap_or_default()
+        .lines()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+fn classify(e: &str) -> &'static str {
+    if is_network_error(e) {
+        "offline"
+    } else if is_auth_error(e) {
+        "auth"
+    } else {
+        "error"
+    }
+}
+
+/// strategy: None = normal, Some("mine") = keep local on conflict, Some("theirs") = keep remote.
+fn do_sync(root: &Path, strategy: Option<&str>) -> Result<SyncResult, String> {
+    let mk = |state: &str, message: String, conflicts: Vec<String>, pulled: bool| -> Result<SyncResult, String> {
+        Ok(SyncResult {
+            state: state.into(),
+            message,
+            conflicts,
+            pulled,
+            status: read_status(root).unwrap_or_default(),
+        })
+    };
+
+    let st = read_status(root)?;
+    if !st.has_remote {
+        return mk("noremote", "Nur lokal: Commits bleiben auf diesem Rechner.".into(), vec![], false);
+    }
+    if st.branch == "(detached)" {
+        return mk("error", "Kein Branch ausgecheckt (detached HEAD).".into(), vec![], false);
+    }
+
+    let mut pulled = false;
+    if st.upstream.is_some() {
+        let before = git(root, &["rev-parse", "HEAD"]).unwrap_or_default();
+        let mut args = vec!["pull", "--rebase", "--autostash", "--no-edit"];
+        // During a rebase "theirs" is the local commit being replayed.
+        match strategy {
+            Some("mine") => args.extend_from_slice(&["-X", "theirs"]),
+            Some("theirs") => args.extend_from_slice(&["-X", "ours"]),
+            _ => {}
+        }
+        let o = run_git(root, &args)?;
+        if !o.ok {
+            let err = format!("{}\n{}", o.stderr, o.stdout);
+            let conflicts = conflicted_files(root);
+            let rebasing = root.join(".git").join("rebase-merge").exists()
+                || root.join(".git").join("rebase-apply").exists();
+            if rebasing {
+                let _ = run_git(root, &["rebase", "--abort"]);
+            }
+            if !conflicts.is_empty() || rebasing {
+                return mk(
+                    "conflict",
+                    "Konflikt mit Änderungen auf dem Server. Deine Commits sind lokal gesichert.".into(),
+                    conflicts,
+                    false,
+                );
+            }
+            return mk(classify(&err), err.trim().to_string(), vec![], false);
+        }
+        let after = git(root, &["rev-parse", "HEAD"]).unwrap_or_default();
+        pulled = before != after;
+    }
+
+    let st = read_status(root)?;
+    let needs_push = st.upstream.is_none() || st.ahead > 0;
+    if needs_push {
+        let args: Vec<&str> = if st.upstream.is_none() {
+            vec!["push", "-u", "origin", "HEAD"]
+        } else {
+            vec!["push"]
+        };
+        let o = run_git(root, &args)?;
+        if !o.ok {
+            let err = format!("{}\n{}", o.stderr, o.stdout);
+            if err.contains("rejected") || err.contains("fetch first") {
+                return mk(
+                    "error",
+                    "Push abgelehnt: auf dem Server gibt es neuere Änderungen. Bitte erneut synchronisieren.".into(),
+                    vec![],
+                    pulled,
+                );
+            }
+            return mk(classify(&err), err.trim().to_string(), vec![], pulled);
+        }
+    }
+    mk("ok", "Synchronisiert".into(), vec![], pulled)
+}
+
+#[tauri::command]
+async fn sync(root: String, strategy: Option<String>) -> Result<SyncResult, String> {
+    let r = PathBuf::from(root);
+    tauri::async_runtime::spawn_blocking(move || do_sync(&r, strategy.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize)]
+struct Incoming {
+    hash: String,
+    author: String,
+    time: i64,
+    message: String,
+    files: Vec<String>,
+}
+
+/// Commits on the server that are not pulled yet (after the last fetch).
+#[tauri::command]
+async fn incoming(root: String) -> Result<Vec<Incoming>, String> {
+    let r = Path::new(&root);
+    let out = match git(r, &["log", "HEAD..@{u}", "--format=%x1e%h%x1f%an%x1f%at%x1f%s", "--name-only"]) {
+        Ok(o) => o,
+        Err(_) => return Ok(vec![]), // no upstream
+    };
+    Ok(out
+        .split('\x1e')
+        .filter_map(|block| {
+            let mut lines = block.lines();
+            let head: Vec<&str> = lines.next()?.split('\x1f').collect();
+            if head.len() != 4 {
+                return None;
+            }
+            Some(Incoming {
+                hash: head[0].into(),
+                author: head[1].into(),
+                time: head[2].parse().unwrap_or(0),
+                message: head[3].into(),
+                files: lines.filter(|l| !l.trim().is_empty()).map(|l| l.to_string()).collect(),
+            })
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn fetch(root: String) -> Result<Status, String> {
+    let r = Path::new(&root);
+    let o = run_git(r, &["fetch", "--quiet"])?;
+    if !o.ok && is_network_error(&o.stderr) {
+        return Err("offline".into());
+    }
+    read_status(r)
+}
+
+// ---------------------------------------------------------------------------
+// Branches
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct Branches {
+    current: String,
+    default: String,
+    local: Vec<String>,
+    remote: Vec<String>,
+    user: String,
+}
+
+#[tauri::command]
+async fn list_branches(root: String) -> Result<Branches, String> {
+    let r = Path::new(&root);
+    let current = git(r, &["branch", "--show-current"]).unwrap_or_default().trim().to_string();
+    let local: Vec<String> = git(r, &["for-each-ref", "--format=%(refname:short)", "refs/heads"])?
+        .lines().map(|s| s.to_string()).collect();
+    let remote: Vec<String> = git(r, &["for-each-ref", "--format=%(refname:short)", "refs/remotes/origin"])?
+        .lines()
+        .filter_map(|s| s.strip_prefix("origin/").map(|x| x.to_string()))
+        .filter(|s| s != "HEAD" && !s.is_empty())
+        .collect();
+    let default = git(r, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+        .ok()
+        .and_then(|s| s.trim().strip_prefix("origin/").map(|x| x.to_string()))
+        .unwrap_or_else(|| {
+            if local.iter().any(|b| b == "main") || remote.iter().any(|b| b == "main") { "main".into() } else { "master".into() }
+        });
+    let user = git(r, &["config", "user.name"]).unwrap_or_default().trim().to_string();
+    Ok(Branches { current, default, local, remote, user })
+}
+
+fn valid_branch(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.contains("..")
+        && name.chars().all(|c| c.is_alphanumeric() || "/-_.".contains(c))
+}
+
+/// Switch to a branch. create = new branch from the current HEAD (or `from`).
+#[tauri::command]
+async fn switch_branch(root: String, name: String, create: bool, from: Option<String>) -> Result<Status, String> {
+    if !valid_branch(&name) {
+        return Err("Ungültiger Branch-Name. Erlaubt sind Buchstaben, Zahlen, / - _ .".into());
+    }
+    let r = Path::new(&root);
+    if create {
+        let mut args = vec!["switch", "-c", name.as_str()];
+        if let Some(f) = from.as_deref() {
+            args.push(f);
+        }
+        git(r, &args)?;
+    } else {
+        git(r, &["switch", &name]).map_err(|e| {
+            if e.contains("would be overwritten") {
+                "Es gibt Änderungen, die noch nicht committet sind. Bitte erst speichern.".to_string()
+            } else {
+                e
+            }
+        })?;
+    }
+    read_status(r)
+}
+
+#[tauri::command]
+async fn delete_branch(root: String, name: String) -> Result<(), String> {
+    if !valid_branch(&name) {
+        return Err("Ungültiger Branch-Name".into());
+    }
+    git(Path::new(&root), &["branch", "-D", &name]).map(|_| ())
+}
+
+// ---------------------------------------------------------------------------
+// Git hosting API (GitHub, GitHub Enterprise, Gitea/Forgejo, GitLab)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct RemoteInfo {
+    url: String,
+    host: String,
+    path: String,
+    web: String,
+    guess: String,
+}
+
+#[tauri::command]
+async fn remote_info(root: String) -> Result<Option<RemoteInfo>, String> {
+    let url = match git(Path::new(&root), &["remote", "get-url", "origin"]) {
+        Ok(u) => u.trim().to_string(),
+        Err(_) => return Ok(None),
+    };
+    let (host, path) = if let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) {
+        let rest = rest.rsplit_once('@').map(|(_, r)| r).unwrap_or(rest);
+        match rest.split_once('/') { Some((h, p)) => (h.to_string(), p.to_string()), None => return Ok(None) }
+    } else if let Some(rest) = url.strip_prefix("ssh://") {
+        let rest = rest.split_once('@').map(|(_, r)| r).unwrap_or(rest);
+        match rest.split_once('/') {
+            Some((h, p)) => (h.split(':').next().unwrap_or(h).to_string(), p.to_string()),
+            None => return Ok(None),
+        }
+    } else if let Some((left, p)) = url.split_once(':') {
+        if left.contains('/') || left.len() == 1 {
+            return Ok(None); // local path like C:/... or /srv/...
+        }
+        (left.rsplit('@').next().unwrap_or(left).to_string(), p.to_string())
+    } else {
+        return Ok(None);
+    };
+    let path = path.trim_start_matches('/').trim_end_matches('/').trim_end_matches(".git").to_string();
+    let h = host.to_lowercase();
+    let guess = if h == "github.com" { "github" } else if h.contains("gitlab") { "gitlab" } else if h.contains("gitea") || h.contains("forgejo") || h.contains("codeberg") { "gitea" } else { "unknown" };
+    Ok(Some(RemoteInfo { web: format!("https://{host}/{path}"), url, host, path, guess: guess.into() }))
+}
+
+// ---------------------------------------------------------------------------
+// Git management: init, remotes, config, connection check
+// ---------------------------------------------------------------------------
+
+/// Turn a plain folder into a Git repository. Existing Markdown/text files get a first commit.
+#[tauri::command]
+async fn init_repo(path: String) -> Result<String, String> {
+    let p = Path::new(&path);
+    if !p.is_dir() {
+        return Err("Ordner existiert nicht".into());
+    }
+    if git(p, &["rev-parse", "--show-toplevel"]).is_ok() {
+        return Err("Dieser Ordner ist schon ein Git-Repository.".into());
+    }
+    if git(p, &["init", "-b", "main"]).is_err() {
+        git(p, &["init"])?;
+        let _ = git(p, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    }
+    // One pattern at a time: git add fails as a whole if any pattern matches nothing.
+    for pat in ["*.md", "*.markdown", "*.txt"] {
+        let _ = git(p, &["add", "-A", "--", pat]);
+    }
+    // First commit only if there is something to commit; a missing user.name/email
+    // is not fatal here, the files then stay uncommitted and show up as changed.
+    if !git(p, &["diff", "--cached", "--name-only"]).unwrap_or_default().trim().is_empty() {
+        let _ = git(p, &["commit", "-q", "-m", "Erster Stand"]);
+    }
+    Ok(git(p, &["rev-parse", "--show-toplevel"])?.trim().replace('\\', "/"))
+}
+
+#[derive(Serialize, Default)]
+struct GitIdentity {
+    name: String,
+    email: String,
+    name_local: String,
+    email_local: String,
+    name_global: String,
+    email_global: String,
+}
+
+#[derive(Serialize)]
+struct Remote {
+    name: String,
+    url: String,
+}
+
+#[derive(Serialize)]
+struct GitInfo {
+    version: String,
+    remotes: Vec<Remote>,
+    identity: GitIdentity,
+    commits: u32,
+    last_commit: Option<String>,
+    helper: String,
+}
+
+fn cfg_get(root: &Path, args: &[&str]) -> String {
+    let mut a = vec!["config"];
+    a.extend_from_slice(args);
+    git(root, &a).map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+#[tauri::command]
+async fn git_info(root: String) -> Result<GitInfo, String> {
+    let r = Path::new(&root);
+    let remotes = git(r, &["remote", "-v"])?
+        .lines()
+        .filter(|l| l.ends_with("(push)"))
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            Some(Remote { name: it.next()?.into(), url: it.next()?.into() })
+        })
+        .collect();
+    let identity = GitIdentity {
+        name: cfg_get(r, &["user.name"]),
+        email: cfg_get(r, &["user.email"]),
+        name_local: cfg_get(r, &["--local", "user.name"]),
+        email_local: cfg_get(r, &["--local", "user.email"]),
+        name_global: cfg_get(r, &["--global", "user.name"]),
+        email_global: cfg_get(r, &["--global", "user.email"]),
+    };
+    let commits = git(r, &["rev-list", "--count", "HEAD"]).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let last_commit = git(r, &["log", "-1", "--format=%cI"]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    Ok(GitInfo {
+        version: git(r, &["--version"]).unwrap_or_default().trim().replace("git version ", ""),
+        remotes,
+        identity,
+        commits,
+        last_commit,
+        helper: cfg_get(r, &["credential.helper"]),
+    })
+}
+
+/// Is the server reachable and are we allowed in? ok | offline | auth | error | noremote
+#[tauri::command]
+async fn check_remote(root: String) -> Result<serde_json::Value, String> {
+    let r = PathBuf::from(root);
+    tauri::async_runtime::spawn_blocking(move || {
+        if git(&r, &["remote", "get-url", "origin"]).is_err() {
+            return Ok(serde_json::json!({ "state": "noremote", "message": "" }));
+        }
+        let mut c = git_command();
+        c.args(["ls-remote", "--heads", "origin"])
+            .current_dir(&r)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        let out = c.output().map_err(|e| e.to_string())?;
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let state = if out.status.success() { "ok" } else { classify(&err) };
+        Ok(serde_json::json!({ "state": state, "message": err }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn valid_remote_url(url: &str) -> bool {
+    !url.is_empty() && !url.starts_with('-') && !url.contains(char::is_whitespace)
+}
+
+#[tauri::command]
+async fn set_remote(root: String, url: String) -> Result<(), String> {
+    let r = Path::new(&root);
+    let url = url.trim();
+    if !valid_remote_url(url) {
+        return Err("Ungültige Adresse".into());
+    }
+    if git(r, &["remote", "get-url", "origin"]).is_ok() {
+        git(r, &["remote", "set-url", "origin", url])?;
+    } else {
+        git(r, &["remote", "add", "origin", url])?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn remove_remote(root: String) -> Result<(), String> {
+    git(Path::new(&root), &["remote", "remove", "origin"]).map(|_| ())
+}
+
+/// scope: "local" (this repo) or "global" (all repos of this Windows user). Empty value unsets.
+#[tauri::command]
+async fn set_git_config(root: String, scope: String, key: String, value: String) -> Result<(), String> {
+    if !matches!(key.as_str(), "user.name" | "user.email") {
+        return Err("Diese Einstellung kann hier nicht geändert werden.".into());
+    }
+    let flag = if scope == "global" { "--global" } else { "--local" };
+    let r = Path::new(&root);
+    let v = value.trim();
+    if v.is_empty() {
+        let _ = git(r, &["config", flag, "--unset", &key]);
+        Ok(())
+    } else {
+        git(r, &["config", flag, &key, v]).map(|_| ())
+    }
+}
+
+#[derive(Clone)]
+struct Cred {
+    user: String,
+    pass: String,
+}
+
+static CREDS: std::sync::Mutex<Option<std::collections::HashMap<String, Cred>>> = std::sync::Mutex::new(None);
+
+fn cred_cache_get(host: &str) -> Option<Cred> {
+    CREDS.lock().ok()?.as_ref()?.get(host).cloned()
+}
+fn cred_cache_set(host: &str, c: Option<Cred>) {
+    if let Ok(mut g) = CREDS.lock() {
+        let m = g.get_or_insert_with(Default::default);
+        match c { Some(c) => { m.insert(host.to_string(), c); } None => { m.remove(host); } }
+    }
+}
+
+fn git_credential(action: &str, input: &str, interactive: bool) -> Result<String, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut c = git_command();
+    c.args(["credential", action])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if !interactive {
+        c.env("GCM_INTERACTIVE", "never");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    let mut child = c.spawn().map_err(|e| e.to_string())?;
+    child.stdin.take().unwrap().write_all(input.as_bytes()).map_err(|e| e.to_string())?;
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+fn credential_for(host: &str, interactive: bool) -> Option<Cred> {
+    #[cfg(debug_assertions)]
+    if let Ok(t) = std::env::var("PELLPAD_TEST_TOKEN") {
+        return Some(Cred { user: "test".into(), pass: t });
+    }
+    if let Some(c) = cred_cache_get(host) {
+        return Some(c);
+    }
+    let out = git_credential("fill", &format!("protocol=https\nhost={host}\n\n"), interactive).ok()?;
+    let mut user = String::new();
+    let mut pass = String::new();
+    for l in out.lines() {
+        if let Some(v) = l.strip_prefix("username=") { user = v.into(); }
+        if let Some(v) = l.strip_prefix("password=") { pass = v.into(); }
+    }
+    if pass.is_empty() {
+        return None;
+    }
+    let c = Cred { user, pass };
+    cred_cache_set(host, Some(c.clone()));
+    Some(c)
+}
+
+fn host_of(base: &str) -> String {
+    base.split("://").nth(1).unwrap_or(base).split('/').next().unwrap_or("").to_string()
+}
+
+/// Is a login available for this server? interactive=true may show the Git Credential Manager sign-in.
+#[tauri::command]
+async fn forge_login(base: String, interactive: bool) -> Result<bool, String> {
+    let host = host_of(&base);
+    tauri::async_runtime::spawn_blocking(move || Ok(credential_for(&host, interactive).is_some()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Store a token the user typed in, in the Windows credential store (via git), not in a file.
+#[tauri::command]
+async fn forge_set_token(base: String, token: String) -> Result<(), String> {
+    let host = host_of(&base);
+    let token = token.trim().to_string();
+    if token.is_empty() || token.contains('\n') {
+        return Err("Ungültiges Token".into());
+    }
+    cred_cache_set(&host, None);
+    git_credential("approve", &format!("protocol=https\nhost={host}\nusername=token\npassword={token}\n\n"), false)?;
+    cred_cache_set(&host, Some(Cred { user: "token".into(), pass: token }));
+    Ok(())
+}
+
+#[tauri::command]
+async fn forge_logout(base: String) -> Result<(), String> {
+    cred_cache_set(&host_of(&base), None);
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct ApiResponse {
+    status: u16,
+    json: Option<serde_json::Value>,
+    text: String,
+}
+
+/// Generic authenticated request against a hosting API. `kind` picks the auth scheme.
+#[tauri::command]
+async fn forge_api(
+    kind: String,
+    base: String,
+    method: String,
+    path: String,
+    body: Option<serde_json::Value>,
+    accept: Option<String>,
+) -> Result<ApiResponse, String> {
+    if !(base.starts_with("https://") || (cfg!(debug_assertions) && base.starts_with("http://127.0.0.1"))) {
+        return Err("Die Server-Adresse muss mit https:// beginnen.".into());
+    }
+    if !path.starts_with('/') || path.contains("..") {
+        return Err("Ungültiger API-Pfad".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = host_of(&base);
+        let cred = credential_for(&host, false);
+        let client = reqwest::blocking::Client::builder()
+            .user_agent("PellPad")
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let m = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+        let mut req = client.request(m, format!("{}{}", base.trim_end_matches('/'), path));
+        req = req.header("Accept", accept.unwrap_or_else(|| "application/json".into()));
+        if let Some(c) = &cred {
+            req = match kind.as_str() {
+                "gitea" => req.basic_auth(&c.user, Some(&c.pass)),
+                "gitlab" if c.pass.starts_with("glpat-") => req.header("PRIVATE-TOKEN", &c.pass),
+                _ => req.bearer_auth(&c.pass),
+            };
+        }
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        let resp = req.send().map_err(|e| {
+            if e.is_connect() || e.is_timeout() { "offline".to_string() } else { e.to_string() }
+        })?;
+        let status = resp.status().as_u16();
+        if status == 401 {
+            cred_cache_set(&host, None);
+        }
+        let text = resp.text().map_err(|e| e.to_string())?;
+        let json = serde_json::from_str(&text).ok();
+        Ok(ApiResponse { status, json, text: if json_is_some(&text) { String::new() } else { text } })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn json_is_some(t: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(t).is_ok()
+}
+
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Updates (GitHub Releases, signed with the PellPad update key; the public key is
+// compiled in via tauri.conf.json, so a download with a wrong signature is refused)
+// ---------------------------------------------------------------------------
+
+struct PendingUpdate(std::sync::Mutex<Option<tauri_plugin_updater::Update>>);
+
+#[tauri::command]
+fn app_version(app: tauri::AppHandle) -> String { app.package_info().version.to_string() }
+
+#[tauri::command]
+async fn check_update(app: tauri::AppHandle, pending: tauri::State<'_, PendingUpdate>) -> Result<serde_json::Value, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    #[allow(unused_mut)]
+    let mut b = app.updater_builder();
+    #[cfg(debug_assertions)]
+    {
+        if let Ok(u) = std::env::var("PELLPAD_UPDATE_URL") {
+            let url = u.parse().map_err(|e| format!("{e}"))?;
+            b = b.endpoints(vec![url]).map_err(|e| e.to_string())?;
+        }
+        if let Ok(k) = std::env::var("PELLPAD_UPDATE_PUBKEY") { b = b.pubkey(k); }
+    }
+    let up = b.build().map_err(|e| e.to_string())?.check().await
+        .map_err(|e| format!("Updateprüfung fehlgeschlagen: {e}"))?;
+    let Some(u) = up else { return Ok(serde_json::Value::Null) };
+    let info = serde_json::json!({
+        "version": u.version, "current": u.current_version,
+        "notes": u.body, "date": u.date.map(|d| d.to_string()),
+    });
+    *pending.0.lock().unwrap() = Some(u);
+    Ok(info)
+}
+
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle, pending: tauri::State<'_, PendingUpdate>) -> Result<(), String> {
+    use tauri::Emitter;
+    let u = pending.0.lock().unwrap().take().ok_or("Kein Update vorgemerkt")?;
+    let a = app.clone();
+    let mut got = 0usize;
+    // download() checks the signature against the compiled-in public key.
+    let bytes = u
+        .download(move |n, total| { got += n; let _ = a.emit("update-progress", (got, total)); }, || {})
+        .await
+        .map_err(|e| format!("Update verworfen: {e}"))?;
+    #[cfg(debug_assertions)]
+    if std::env::var("PELLPAD_UPDATE_DRYRUN").is_ok() { return Ok(()); }
+    u.install(bytes).map_err(|e| format!("Installation fehlgeschlagen: {e}"))?;
+    app.restart();
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(PendingUpdate(Default::default()))
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            set_settings,
+            open_repo,
+            clone_repo,
+            init_repo,
+            detect_ansible,
+            git_info,
+            check_remote,
+            set_remote,
+            remove_remote,
+            set_git_config,
+            list_files,
+            read_file,
+            save_file,
+            create_file,
+            rename_file,
+            delete_file,
+            save_asset,
+            search,
+            file_history,
+            file_at,
+            status,
+            sync,
+            fetch,
+            incoming,
+            list_branches,
+            switch_branch,
+            delete_branch,
+            remote_info,
+            forge_login,
+            forge_set_token,
+            forge_logout,
+            forge_api,
+            app_version,
+            create_sample,
+            check_update,
+            install_update
+        ])
+        .setup(|app| {
+            let mut b = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
+                .title("PellPad")
+                .inner_size(1240.0, 820.0)
+                .min_inner_size(640.0, 420.0)
+                .on_navigation(|url| {
+                    matches!(url.host_str(), Some("tauri.localhost") | Some("localhost"))
+                        || url.scheme() == "tauri"
+                        || (cfg!(debug_assertions) && url.host_str() == Some("127.0.0.1"))
+                });
+            #[cfg(debug_assertions)]
+            if let Some(d) = data_dir() {
+                b = b.data_directory(d.join("webview"));
+            }
+            b.build()?;
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("PellPad konnte nicht gestartet werden");
+}

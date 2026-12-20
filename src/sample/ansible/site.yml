@@ -1,0 +1,19 @@
+---
+- name: Grundausstattung
+  hosts: produktion
+  become: true
+  roles:
+    - basis
+
+- name: Webserver einrichten
+  hosts: webserver
+  become: true
+  roles:
+    - nginx
+
+- name: Datenbank prüfen
+  hosts: datenbank
+  tasks:
+    - name: Erreichbarkeit zeigen
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }} gehört zu produktion"

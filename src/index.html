@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <title>PellPad</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="vendor/vditor/dist/index.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="no-repo">
+  <!-- Start screen -->
+  <section id="welcome">
+    <div class="welcome-left">
+      <div class="brand">
+        <img src="logo.svg" alt="" width="40" height="40">
+        <h1>PellPad</h1>
+      </div>
+      <p class="lead">Schreiben im Wiki, gespeichert in Git.</p>
+      <p class="sub">Strg+S legt einen Commit an. Hochladen und Abgleichen mit dem Team laufen im Hintergrund.</p>
+      <div class="welcome-actions">
+        <button id="btn-open" class="primary"><i data-icon="folder-open"></i>Repository öffnen</button>
+        <button id="btn-clone"><i data-icon="git-fork"></i>Klonen</button>
+      </div>
+    </div>
+    <div class="welcome-right">
+      <h2>Zuletzt geöffnet</h2>
+      <ul id="recent"></ul>
+      <p id="recent-empty" class="recent-empty">Noch nichts geöffnet. Wähle einen Ordner, der ein Git-Repository ist, oder klone eines per URL.</p>
+    </div>
+  </section>
+
+  <!-- Main app -->
+  <div id="app">
+    <aside id="sidebar">
+      <header class="side-head">
+        <button id="repo-switch" class="repo-name" title="Repository wechseln">
+          <span id="repo-label">-</span><i data-icon="caret-right" style="transform:rotate(90deg)"></i>
+        </button>
+        <button id="btn-new" class="icon" title="Neue Datei (Strg+N)"><i data-icon="plus"></i></button>
+      </header>
+      <div class="search-wrap">
+        <i data-icon="magnifying-glass"></i>
+        <input id="filter" type="search" placeholder="Suchen (Strg+Shift+F)" spellcheck="false" autocomplete="off">
+      </div>
+      <nav id="tree" tabindex="0"></nav>
+      <div id="search-results" hidden></div>
+      <div id="resizer"></div>
+    </aside>
+
+    <main id="main">
+      <div id="empty-state">
+        <i data-icon="file-text"></i>
+        <p>Öffne eine Datei mit <kbd>Strg+P</kbd>, lege mit <kbd>Strg+N</kbd> eine neue an<br>oder schreib eine Schnellnotiz mit <kbd>Strg+Alt+N</kbd>.</p><p class="muted-keys">Alle Kürzel: <kbd>F1</kbd></p>
+      </div>
+      <div id="editor-col" hidden>
+        <div id="incoming" hidden>
+          <i data-icon="cloud-arrow-down"></i>
+          <p id="incoming-text"></p>
+          <button id="incoming-load" class="primary">Laden</button>
+          <button id="incoming-dismiss" class="icon" title="Ausblenden"><i data-icon="x"></i></button>
+        </div>
+        <div id="editor-wrap"><div id="editor"></div><textarea id="plain" spellcheck="false" aria-label="Textdatei"></textarea><div id="code"></div></div>
+      </div>
+
+      <aside id="history" hidden>
+        <header>
+          <h3>Verlauf</h3>
+          <button class="icon" id="history-close" title="Schließen"><i data-icon="x"></i></button>
+        </header>
+        <ol id="history-list"></ol>
+        <div id="history-preview-wrap" hidden>
+          <div class="history-preview-bar">
+            <span id="history-preview-label"></span>
+            <button id="history-restore">Diese Version übernehmen</button>
+          </div>
+          <div id="history-preview" class="vditor-reset"></div>
+        </div>
+      </aside>
+
+      <aside id="xref" hidden>
+        <header>
+          <h3>Querverweise</h3>
+          <button class="icon" id="xref-close" title="Schließen"><i data-icon="x"></i></button>
+        </header>
+        <div id="xref-body"></div>
+      </aside>
+
+      <aside id="prs" hidden>
+        <header>
+          <button class="icon" id="prs-back" title="Zurück zur Liste" hidden><i data-icon="arrow-left"></i></button>
+          <h3 id="prs-title">Vorschläge</h3>
+          <button class="icon" id="prs-close" title="Schließen"><i data-icon="x"></i></button>
+        </header>
+        <div id="prs-body"></div>
+      </aside>
+    </main>
+
+    <footer id="statusbar">
+      <button id="sb-branch" class="sb" title="Branch"><i data-icon="git-branch"></i><span id="branch">-</span></button>
+      <button id="sb-pr" class="sb" hidden></button>
+      <button id="sb-sync" class="sb" title="Jetzt synchronisieren (Strg+Shift+G)"><i data-icon="cloud-check"></i><span id="sync-text">-</span></button>
+      <span class="spacer"></span>
+      <span id="sb-file" class="sb muted"></span>
+      <span id="sb-words" class="sb muted"></span>
+      <button id="sb-xref" class="sb" title="Querverweise (Strg+Alt+X)" hidden><i data-icon="graph"></i>Querverweise</button>
+      <button id="sb-outline" class="sb" title="Gliederung (Strg+Shift+O)"><i data-icon="list-bullets"></i>Gliederung</button>
+      <button id="sb-history" class="sb" title="Verlauf (Strg+Shift+H)"><i data-icon="clock-counter-clockwise"></i>Verlauf</button>
+      <button id="sb-update" class="sb upd" title="Update verfügbar" hidden><i data-icon="cloud-arrow-down"></i><span id="sb-update-label">Update</span></button>
+      <button id="sb-settings" class="sb icon" title="Einstellungen (Strg+,)"><i data-icon="gear-six"></i></button>
+    </footer>
+  </div>
+
+  <!-- Conflict -->
+  <div id="conflict" hidden>
+    <div class="c-head"><i data-icon="warning"></i>Konflikt beim Synchronisieren</div>
+    <p>Diese Dateien wurden auf dem Server und bei dir an denselben Stellen geändert. Deine Commits sind lokal gesichert.</p>
+    <ul id="conflict-files"></ul>
+    <div class="row">
+      <button id="cf-mine" class="primary">Meine Version behalten</button>
+      <button id="cf-theirs">Server-Version übernehmen</button>
+      <button id="cf-later" class="ghost">Später</button>
+    </div>
+    <p class="hint">Entschieden wird nur an den widersprüchlichen Stellen. Alle anderen Änderungen beider Seiten bleiben erhalten, ältere Stände findest du im Verlauf.</p>
+  </div>
+
+  <div id="menu" class="menu" hidden></div>
+  <div id="palette" hidden>
+    <div class="pal-box" role="dialog" aria-label="Befehlspalette">
+      <div class="pal-search"><i data-icon="magnifying-glass"></i><input id="pal-input" type="text" spellcheck="false" autocomplete="off"></div>
+      <ul id="pal-list"></ul>
+    </div>
+  </div>
+  <div id="toasts"></div>
+
+  <div id="modal-backdrop" hidden>
+    <form id="modal" autocomplete="off">
+      <h3 id="modal-title"></h3>
+      <div id="modal-body"></div>
+      <div class="row end">
+        <button type="button" id="modal-cancel" class="ghost">Abbrechen</button>
+        <button type="submit" id="modal-ok" class="primary">OK</button>
+      </div>
+    </form>
+  </div>
+
+  <script src="icons.js"></script>
+  <script src="vendor/vditor/dist/index.min.js"></script>
+  <script src="lib/cm.js"></script>
+  <script src="forge.js"></script>
+  <script src="app.js"></script>
+  <script src="review.js"></script>
+  <script src="git.js"></script>
+  <script src="ansible.js"></script>
+  <script src="update.js"></script>
+  <script src="settings.js"></script>
+  <script src="sample.js"></script>
+  <script src="commands.js"></script>
+</body>
+</html>
