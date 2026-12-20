@@ -19,6 +19,8 @@ const COMMANDS = [
   { id: 'quick-open', g: 'Datei', label: 'Datei öffnen', keys: { ctrl: 1, k: 'p' }, show: 'Strg+P', when: needRepo, run: () => openPalette('') },
   { id: 'prev-file', g: 'Datei', label: 'Zur vorherigen Datei', keys: { ctrl: 1, c: 'Tab' }, show: 'Strg+Tab', when: () => !!state.prevFile, run: () => openFile(state.prevFile) },
   { id: 'new', g: 'Datei', label: 'Neue Datei', keys: { ctrl: 1, k: 'n' }, show: 'Strg+N', when: needRepo, run: () => newFile() },
+  { id: 'check-links', g: 'Datei', label: 'Links prüfen und reparieren', when: needRepo, run: () => checkLinks({ quiet: false }) },
+  { id: 'new-folder', g: 'Datei', label: 'Neuer Ordner', keys: { ctrl: 1, shift: 1, k: 'n' }, show: 'Strg+Shift+N', when: needRepo, run: () => newFolder() },
   { id: 'quick-note', g: 'Datei', label: 'Schnellnotiz', keys: { ctrl: 1, alt: 1, k: 'n' }, show: 'Strg+Alt+N', when: needRepo, run: () => quickNote() },
   { id: 'rename', g: 'Datei', label: 'Datei umbenennen oder verschieben', keys: { c: 'F2' }, show: 'F2', when: needFile, run: () => renameFile(state.current) },
   { id: 'delete', g: 'Datei', label: 'Datei löschen', when: needFile, run: () => deleteFile(state.current) },

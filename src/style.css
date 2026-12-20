@@ -647,3 +647,13 @@ body.dark .swatches span { background: var(--sw-d); }
 .swatches span { display: block; }
 .seg span { display: inline-flex; }
 #modal-body .set-nav button { border: none; box-shadow: none; background: none; } #modal-body .set-nav button:hover { background: var(--hover); } #modal-body .set-nav button.on { background: var(--active); }
+
+/* Sync error details */
+#modal-body .sync-hint { margin: 0 0 14px; color: var(--text); line-height: 1.55; }
+#modal-body pre.sync-err { margin: 6px 0 12px; padding: 10px 12px; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.5 var(--mono); color: var(--text-2); background: var(--side); border: 1px solid var(--line); border-radius: var(--r-ctl); user-select: text; }
+#modal-body .sync-err-actions { display: flex; gap: 8px; }
+
+/* Link fixes */
+#modal-body .link-fixes { max-height: 320px; overflow: auto; margin: 10px 0; border: 1px solid var(--line); border-radius: var(--r-ctl); padding: 4px 10px; }
+#modal-body .link-fix small { font-family: var(--mono); font-size: 11.5px; word-break: break-all; }
+#modal-body .link-fix s { color: var(--muted); }

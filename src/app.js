@@ -419,6 +419,7 @@ async function openRepo(path, { silent = false } = {}) {
   state.ansible = await invoke('detect_ansible', { root }).catch(() => false);
   document.body.classList.toggle('ansible', state.ansible);
   await refreshFiles();
+  invoke('watch_repo', { root }).catch(() => {});
   if (state.ansible && typeof loadAnsibleModel === 'function') loadAnsibleModel();
 
   const last = state.settings.lastFile[root];
@@ -430,6 +431,7 @@ async function openRepo(path, { silent = false } = {}) {
   renderTitle();
   startPeriodic();
   doSync({ reason: 'open' });
+  setTimeout(() => checkLinks(), 1500);
   initForge();
 }
 
@@ -503,7 +505,7 @@ function renderTree() {
 $('#tree').addEventListener('click', (e) => {
   const n = e.target.closest('.node');
   if (!n) return;
-  if (e.target.closest('.node-add')) { newFile(n.dataset.dir); return; }
+  if (e.target.closest('.node-add')) { const r = e.target.closest('.node-add').getBoundingClientRect(); newMenu(r.left, r.bottom + 4, n.dataset.dir); return; }
   if (n.dataset.dir) {
     const p = n.dataset.dir;
     const open = !state.openFolders.has(p);
@@ -530,6 +532,7 @@ $('#tree').addEventListener('contextmenu', (e) => {
     const dir = n?.dataset.dir || '';
     showMenu(e.clientX, e.clientY, [
       ['Neue Datei hier', () => newFile(dir), '', '', 'plus'],
+      ['Neuer Ordner hier', () => newFolder(dir), '', '', 'folder-simple'],
       ...(dir ? [['Im Explorer zeigen', () => T.opener.revealItemInDir(state.root + '/' + dir), '', '', 'arrow-square-out']] : []),
     ]);
   }
@@ -690,6 +693,36 @@ async function newFile(dir = '') {
   } catch (e) { toast(errText(e), 'error'); }
 }
 
+/* Git keeps no empty folders, so a new folder starts with a README.md the user can rename. */
+async function newFolder(dir = '') {
+  if (!state.root) return;
+  const prefix = dir ? dir + '/' : '';
+  setTimeout(() => { const i = $('#modal input'); if (i) i.setSelectionRange(prefix.length, i.value.length); }, 60);
+  let folder = await promptText('Neuer Ordner', 'Ordner im Repository', prefix + 'Neuer Ordner',
+    'Git speichert keine leeren Ordner. PellPad legt darin eine README.md an, die du umbenennen kannst.');
+  if (!folder) return;
+  folder = normPath(folder.replace(/\\/g, '/'));
+  if (!folder) return;
+  if (state.files.some((f) => f.startsWith(folder + '/'))) { toast(`„${folder}“ gibt es schon.`, 'error'); return; }
+  if (!(await guardDirty('anlegen'))) return;
+  const rel = folder + '/README.md';
+  try {
+    await invoke('create_file', { root: state.root, rel, content: `# ${basename(folder)}\n` });
+    let acc = '';
+    for (const part of folder.split('/')) { acc = acc ? acc + '/' + part : part; state.openFolders.add(acc); }
+    await refreshFiles();
+    await openFile(rel, { skipGuard: true });
+    scheduleSync();
+  } catch (e) { toast(errText(e), 'error'); }
+}
+
+function newMenu(x, y, dir = '') {
+  showMenu(x, y, [
+    ['Neue Datei', () => newFile(dir), '', dir ? '' : 'Strg+N', 'file-text'],
+    ['Neuer Ordner', () => newFolder(dir), '', '', 'folder-simple'],
+  ]);
+}
+
 async function renameFile(from) {
   let to = await promptText('Umbenennen / Verschieben', 'Neuer Pfad', from);
   if (!to || to === from) return;
@@ -700,6 +733,7 @@ async function renameFile(from) {
     await invoke('rename_file', { root: state.root, from, to });
     if (state.current === from) { state.current = to; setLinkBase(); state.settings.lastFile[state.root] = to; persist(); }
     await refreshFiles(); renderTitle(); scheduleSync();
+    checkLinks();
   } catch (e) { toast(errText(e), 'error'); }
 }
 
@@ -774,25 +808,25 @@ async function doSync({ reason = 'manual', strategy = null } = {}) {
   else if (r.state === 'error' && /couldn't find remote ref|no such ref/i.test(r.message) && !onDefault()) {
     state.branchPr = state.branchPr || { state: 'merged' }; renderBranchUi();
     toast('Der Branch existiert auf dem Server nicht mehr, der Vorschlag wurde wohl zusammengeführt. Klicke unten auf „Zusammengeführt, zurück“.');
-  } else if (r.state === 'error' && reason !== 'periodic') toast(r.message, 'error');
+  } else if (r.state === 'error' && reason !== 'periodic') toast('Synchronisieren fehlgeschlagen. Klicke unten auf „Sync-Fehler“ für Details.', 'error');
 
   if (r.pulled) await afterPull();
   if (r.state === 'ok') { state.remoteChanged = new Set(); hideIncoming(); renderTree(); }
   renderSync();
 }
 
-async function afterPull() {
+async function afterPull(where = 'auf dem Server') {
   await refreshFiles();
   if (!state.current) return;
   if (!state.files.includes(state.current)) {
-    toast(`„${state.current}“ wurde auf dem Server gelöscht oder verschoben.`);
+    toast(`„${state.current}“ wurde ${where} gelöscht oder verschoben.`);
     if (!state.dirty) { state.current = null; showEditor(false); renderTitle(); }
     return;
   }
   const text = await invoke('read_file', { root: state.root, rel: state.current }).catch(() => null);
   if (text === null || text === state.diskText) return;
   if (state.dirty) {
-    toast(`„${basename(state.current)}“ wurde auf dem Server geändert. Deine ungespeicherten Änderungen bleiben im Editor. Beim Speichern gewinnt deine Version, die andere bleibt im Verlauf.`, '', 9000);
+    toast(`„${basename(state.current)}“ wurde ${where} geändert. Deine ungespeicherten Änderungen bleiben im Editor. Beim Speichern gewinnt deine Version, die andere bleibt im Verlauf.`, '', 9000);
     state.diskText = text;
   } else {
     loadIntoEditor(text);
@@ -808,8 +842,8 @@ function renderSync() {
   else if (!st.has_remote && state.status) { ic = 'cloud-slash'; label = 'Nur lokal'; title = 'Mit keinem Server verbunden. Klicken für die Git-Verwaltung.'; }
   else if (s.state === 'conflict') { cls = 'error'; ic = 'warning'; label = 'Konflikt lösen'; }
   else if (s.state === 'offline') { cls = 'pending'; ic = 'cloud-slash'; label = waiting ? `Offline, ${waiting} warten` : 'Offline'; title = 'Server nicht erreichbar. Neuer Versuch automatisch.'; }
-  else if (s.state === 'auth') { cls = 'error'; ic = 'warning'; label = 'Anmeldung fehlgeschlagen'; title = s.message; }
-  else if (s.state === 'error') { cls = 'error'; ic = 'warning'; label = 'Sync-Fehler'; title = s.message; }
+  else if (s.state === 'auth') { cls = 'error'; ic = 'warning'; label = 'Anmeldung fehlgeschlagen'; title = 'Klicken für Details'; }
+  else if (s.state === 'error') { cls = 'error'; ic = 'warning'; label = 'Sync-Fehler'; title = 'Klicken für Details'; }
   else if (st.ahead > 0) { cls = 'pending'; ic = 'cloud-arrow-up'; label = `${waiting} warten`; }
   else if (st.behind > 0) { cls = 'pending'; ic = 'cloud-arrow-down'; label = `${st.behind} neu auf dem Server`; }
   else if (s.state === 'ok') { cls = 'ok'; label = `Synchronisiert ${relTime(s.at)}`; }
@@ -819,6 +853,42 @@ function renderSync() {
   btn.title = title;
 }
 setInterval(renderSync, 30000);
+
+/* Plain-language explanation for common Git failures; the raw message stays visible below it. */
+function syncHint(msg = '') {
+  const m = msg.toLowerCase();
+  if (/index\.lock|unable to create .*\.lock/.test(m)) return 'Ein anderes Programm arbeitet gerade im selben Repository, zum Beispiel ein Terminal oder GitHub Desktop. Kurz warten und erneut versuchen.';
+  if (/secret|gh009/.test(m) && /push|declined|reject/.test(m)) return 'Der Server hat den Push abgelehnt, weil ein Commit ein Passwort, Token oder einen Schlüssel enthält. Entferne die Stelle, speichere neu und versuche es erneut.';
+  if (/gh013|repository rule|protected branch|cannot force-push|ruleset/.test(m)) return 'Eine Schutzregel auf dem Server lehnt den Push ab. Arbeite mit einem Vorschlag (Branch und Pull Request) oder bitte jemanden mit Admin-Rechten, die Regeln zu prüfen.';
+  if (/repository not found|not found/.test(m)) return 'Das Repository wurde auf dem Server nicht gefunden, oder dir fehlt der Zugriff darauf.';
+  if (/would be overwritten|unstaged changes|uncommitted changes|your local changes/.test(m)) return 'Nicht gespeicherte Änderungen im Ordner stehen dem Abgleich im Weg. Speichere oder verwirf sie und versuche es erneut.';
+  if (/non-fast-forward|fetch first|rejected|neuere änderungen/.test(m)) return 'Auf dem Server gibt es neuere Änderungen. Erneut versuchen holt sie zuerst und lädt dann deine hoch.';
+  if (/authentication|permission denied|403|anmeldung/.test(m)) return 'Der Server hat die Anmeldung abgelehnt. Melde dich in der Git-Verwaltung neu an oder trage ein Token ein.';
+  if (/detached/.test(m)) return 'Es ist kein Branch ausgecheckt. Wechsle über das Branch-Menü unten links auf einen Branch.';
+  return '';
+}
+
+async function showSyncError() {
+  const s = state.sync || {};
+  const msg = (s.message || '').trim() || 'Git hat keine Meldung geliefert.';
+  const hint = syncHint(msg);
+  const ok = await modal({
+    title: s.state === 'auth' ? 'Anmeldung fehlgeschlagen' : 'Synchronisieren fehlgeschlagen',
+    wide: true, ok: 'Erneut versuchen', cancel: 'Schließen',
+    body: `${hint ? `<p class="sync-hint">${esc(hint)}</p>` : ''}
+      <div class="help">Meldung von Git${s.at ? `, ${esc(relTime(s.at))}` : ''}</div>
+      <pre class="sync-err">${esc(msg)}</pre>
+      <div class="sync-err-actions">
+        <button type="button" class="ghost" id="se-copy">${icon('article')}Meldung kopieren</button>
+        <button type="button" class="ghost" id="se-git">${icon('git-branch')}Git-Verwaltung</button>
+      </div>`,
+    onOpen: (f) => {
+      f.querySelector('#se-copy').onclick = () => navigator.clipboard.writeText(msg).then(() => toast('Meldung kopiert'));
+      f.querySelector('#se-git').onclick = () => { $('#modal-cancel').click(); openGitManager(); };
+    },
+  });
+  if (ok) doSync();
+}
 
 /* ------------------------------------------- changes by other people */
 
@@ -980,6 +1050,7 @@ $('#repo-switch').onclick = (e) => {
 async function closeRepo() {
   if (!(await guardDirty('schließen'))) return;
   state.root = null; state.current = null; state.dirty = false;
+  invoke('watch_repo', { root: null }).catch(() => {});
   clearInterval(state.periodicTimer); clearTimeout(state.syncTimer); clearTimeout(state.retryTimer);
   state.settings.lastRepo = null; persist();
   document.body.classList.add('no-repo');
@@ -1011,10 +1082,10 @@ async function cloneRepo() {
 $('#sb-outline').onclick = () => toggleOutline();
 $('#sb-settings').onclick = () => openSettings();
 $('#sb-sync').onclick = () => (!state.status?.has_remote ? openGitManager()
-  : ['auth', 'error'].includes(state.sync.state) && !state.syncing ? openGitManager()
+  : ['auth', 'error'].includes(state.sync.state) && !state.syncing ? showSyncError()
   : state.sync.state === 'conflict' && $('#conflict').hidden ? showConflict(conflictFiles) : doSync());
 $('#sb-branch').onclick = () => toast(state.status?.upstream ? `Branch ${state.status.branch} folgt ${state.status.upstream}` : `Branch ${state.status?.branch || '-'} (kein Upstream)`);
-$('#btn-new').onclick = () => newFile();
+$('#btn-new').onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); newMenu(r.left, r.bottom + 4); };
 $('#btn-open').onclick = pickRepo;
 $('#btn-clone').onclick = cloneRepo;
 
@@ -1076,9 +1147,53 @@ T.window.getCurrentWindow().onCloseRequested(async (ev) => {
   if (await guardDirty('beenden')) T.window.getCurrentWindow().destroy();
 });
 
+/* Links that point nowhere after files were moved or renamed. The backend finds the file with
+   the same name elsewhere in the repo; the user picks which links to rewrite. */
+let linkCheckKey = '';
+async function checkLinks({ quiet = true } = {}) {
+  if (!state.root) return;
+  let fixes = await invoke('broken_links', { root: state.root }).catch(() => []);
+  if (state.dirty) fixes = fixes.filter((f) => f.file !== state.current);
+  if (!fixes.length) { linkCheckKey = ''; if (!quiet) toast('Alle Links zeigen auf vorhandene Dateien.'); return; }
+  const key = JSON.stringify(fixes);
+  if (quiet && key === linkCheckKey) return; // already offered, do not nag
+  linkCheckKey = key;
+  const files = new Set(fixes.map((f) => f.file)).size;
+  const rows = fixes.map((f, i) => `<label class="check link-fix"><input type="checkbox" name="f${i}" checked><span><b>${esc(f.file)}</b>, Zeile ${f.line}<small><s>${esc(f.old)}</s><br>${esc(f.new)}</small></span></label>`).join('');
+  const r = await modal({
+    title: fixes.length === 1 ? 'Ein Link zeigt ins Leere' : `${fixes.length} Links zeigen ins Leere`,
+    wide: true, ok: 'Links anpassen', cancel: 'Nicht jetzt',
+    body: `<p>Nach dem Verschieben oder Umbenennen zeigen Links in ${files === 1 ? 'einer Datei' : `${files} Dateien`} auf alte Orte. PellPad hat die Dateien hier gefunden:</p><div class="link-fixes">${rows}</div><div class="help">Die Änderung wird als ein Commit gespeichert.</div>`,
+  });
+  if (!r) return;
+  const pick = fixes.filter((_, i) => r['f' + i]);
+  if (!pick.length) return;
+  try {
+    const changed = await invoke('fix_links', { root: state.root, fixes: pick });
+    toast(`${pick.length} Link${pick.length === 1 ? '' : 's'} in ${changed.length} Datei${changed.length === 1 ? '' : 'en'} angepasst`);
+    linkCheckKey = '';
+    await afterPull('außerhalb von PellPad');
+    scheduleSync();
+  } catch (e) { toast(errText(e), 'error'); }
+}
+
+/* Changes from outside (Explorer, another editor, a terminal): the backend watches the repo
+   folder and sends "repo-changed". Reload the tree and the open file; unsaved edits stay. */
+let diskBusy = false; let diskAgain = false;
+async function onDiskChange() {
+  if (!state.root || state.syncing) return;
+  if (diskBusy) { diskAgain = true; return; }
+  diskBusy = true;
+  try { await afterPull('außerhalb von PellPad'); await checkLinks(); } catch {}
+  diskBusy = false;
+  if (diskAgain) { diskAgain = false; onDiskChange(); }
+}
+window.__TAURI__.event.listen('repo-changed', () => onDiskChange());
+
 /* Save before the user leaves the app for a while? No: commits only on Ctrl+S
    (or the optional auto-commit). Re-check remote when the window regains focus. */
 window.addEventListener('focus', debounce(() => {
+  onDiskChange();
   if (state.root && !state.syncing) invoke('fetch', { root: state.root }).then(applyStatus).catch(() => {});
 }, 1000));
 

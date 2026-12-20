@@ -1200,6 +1200,215 @@ fn json_is_some(t: &str) -> bool {
 // compiled in via tauri.conf.json, so a download with a wrong signature is refused)
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Broken links: after files were moved or renamed (in PellPad or outside), find relative
+// links that point nowhere and suggest the file with the same name, if there is exactly one.
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, serde::Deserialize, Clone)]
+struct LinkFix {
+    file: String,
+    line: usize,
+    old: String,
+    new: String,
+}
+
+/// Lexically joins a repo-relative dir and a relative link. None if it leaves the repository.
+fn join_rel(dir: &str, link: &str) -> Option<String> {
+    let mut parts: Vec<&str> = if dir.is_empty() { vec![] } else { dir.split('/').collect() };
+    for seg in link.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => { parts.pop()?; }
+            s => parts.push(s),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Relative path from a repo-relative dir to a repo-relative file.
+fn rel_to(dir: &str, target: &str) -> String {
+    let d: Vec<&str> = if dir.is_empty() { vec![] } else { dir.split('/').collect() };
+    let t: Vec<&str> = target.split('/').collect();
+    let common = d.iter().zip(t.iter()).take_while(|(a, b)| a.eq_ignore_ascii_case(b)).count();
+    let mut out: Vec<&str> = vec![".."; d.len() - common];
+    out.extend_from_slice(&t[common..]);
+    out.join("/")
+}
+
+/// Relative link targets in one line: (target text inside the parentheses).
+fn line_links(line: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut rest = line;
+    while let Some(i) = rest.find("](") {
+        let after = &rest[i + 2..];
+        let Some(end) = after.find(')') else { break };
+        let raw = after[..end].trim();
+        let target = raw.split_whitespace().next().unwrap_or("").trim_matches(|c| c == '<' || c == '>');
+        let l = target.to_lowercase();
+        if !target.is_empty()
+            && !target.starts_with('#')
+            && !target.starts_with('/')
+            && !l.contains("://")
+            && !l.starts_with("mailto:")
+            && !l.starts_with("tel:")
+            && !l.starts_with("data:")
+        {
+            out.push(target.to_string());
+        }
+        rest = &after[end..];
+    }
+    out
+}
+
+#[tauri::command]
+async fn broken_links(root: String) -> Result<Vec<LinkFix>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let r = Path::new(&root);
+        let all = git(r, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
+        let files: Vec<&str> = all.split('\0').filter(|f| !f.is_empty() && r.join(f).is_file()).collect();
+        let mut by_name: std::collections::HashMap<String, Vec<&str>> = Default::default();
+        for f in &files {
+            let name = f.rsplit('/').next().unwrap_or(f).to_lowercase();
+            by_name.entry(name).or_default().push(f);
+        }
+        let mut fixes = vec![];
+        for f in files.iter().filter(|f| is_md(f)) {
+            let Ok(text) = fs::read_to_string(r.join(f)) else { continue };
+            let dir = f.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+            let mut fence = false;
+            for (n, line) in text.lines().enumerate() {
+                let t = line.trim_start();
+                if t.starts_with("```") || t.starts_with("~~~") { fence = !fence; continue; }
+                if fence { continue; }
+                for target in line_links(line) {
+                    let (path, anchor) = match target.find(['#', '?']) {
+                        Some(i) => (&target[..i], &target[i..]),
+                        None => (target.as_str(), ""),
+                    };
+                    if path.is_empty() { continue; }
+                    let decoded = path.replace("%20", " ");
+                    if let Some(j) = join_rel(dir, &decoded) {
+                        if !j.is_empty() && r.join(&j).exists() { continue; }
+                    }
+                    let name = decoded.rsplit('/').next().unwrap_or(&decoded).to_lowercase();
+                    let Some(c) = by_name.get(&name) else { continue };
+                    if c.len() != 1 { continue; }
+                    let mut new = rel_to(dir, c[0]);
+                    if path.contains("%20") { new = new.replace(' ', "%20"); }
+                    new.push_str(anchor);
+                    if new != target {
+                        fixes.push(LinkFix { file: f.to_string(), line: n + 1, old: target.clone(), new });
+                    }
+                }
+            }
+        }
+        Ok(fixes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fix_links(root: String, fixes: Vec<LinkFix>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut by_file: std::collections::BTreeMap<String, Vec<LinkFix>> = Default::default();
+        for f in fixes { by_file.entry(f.file.clone()).or_default().push(f); }
+        let mut changed = vec![];
+        // Old locations of moved files: committing their deletion lets Git record a move.
+        let mut gone: Vec<String> = vec![];
+        let r = Path::new(&root);
+        for (file, list) in &by_file {
+            let dir = file.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+            for fx in list {
+                let path = fx.old.split(['#', '?']).next().unwrap_or("").replace("%20", " ");
+                if let Some(j) = join_rel(dir, &path) {
+                    if !j.is_empty() && !r.join(&j).exists() && safe_path(&root, &j).is_ok() && !gone.contains(&j) {
+                        let tracked = run_git(r, &["ls-files", "--error-unmatch", "--", &j]).map(|o| o.ok).unwrap_or(false);
+                        if tracked { gone.push(j); }
+                    }
+                }
+                // ...and the file at its new place, so old and new land in the same commit.
+                let newp = fx.new.split(['#', '?']).next().unwrap_or("").replace("%20", " ");
+                if let Some(j) = join_rel(dir, &newp) {
+                    if !j.is_empty() && r.join(&j).is_file() && !gone.contains(&j) { gone.push(j); }
+                }
+            }
+        }
+        for (file, list) in by_file {
+            require_md(&file)?;
+            let p = safe_path(&root, &file)?;
+            let text = fs::read_to_string(&p).map_err(|e| e.to_string())?;
+            let mut lines: Vec<String> = text.split('\n').map(|s| s.to_string()).collect();
+            let mut touched = false;
+            for fx in list {
+                if let Some(l) = lines.get_mut(fx.line.wrapping_sub(1)) {
+                    for (a, b) in [(format!("]({})", fx.old), format!("]({})", fx.new)), (format!("]({} ", fx.old), format!("]({} ", fx.new))] {
+                        if l.contains(&a) { *l = l.replace(&a, &b); touched = true; }
+                    }
+                }
+            }
+            if touched {
+                fs::write(&p, lines.join("\n")).map_err(|e| e.to_string())?;
+                changed.push(file);
+            }
+        }
+        if !changed.is_empty() {
+            let refs: Vec<&str> = changed.iter().chain(gone.iter()).map(|s| s.as_str()).collect();
+            commit_paths(Path::new(&root), "Links nach dem Verschieben angepasst", &refs)?;
+        }
+        Ok(changed)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+// ---------------------------------------------------------------------------
+// Watch the open repository, so edits made in the Explorer or another program show up.
+// Events are bundled for 400 ms and sent to the frontend as "repo-changed".
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct RepoWatcher(std::sync::Mutex<Option<notify::RecommendedWatcher>>);
+
+#[tauri::command]
+fn watch_repo(app: tauri::AppHandle, watcher: tauri::State<'_, RepoWatcher>, root: Option<String>) -> Result<(), String> {
+    use notify::{RecursiveMode, Watcher};
+    use tauri::Emitter;
+    let mut slot = watcher.0.lock().map_err(|e| e.to_string())?;
+    *slot = None; // drops the old watcher
+    let Some(root) = root else { return Ok(()) };
+    let (tx, rx) = std::sync::mpsc::channel::<bool>();
+    let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let Ok(ev) = res else { return };
+        if matches!(ev.kind, notify::EventKind::Access(_)) { return; }
+        // Inside .git only HEAD, the index and refs matter (commits, branch switches from outside).
+        let relevant = ev.paths.iter().any(|p| {
+            let s = p.to_string_lossy().replace('\\', "/");
+            match s.find("/.git/") {
+                None => !s.ends_with("/.git"),
+                Some(i) => {
+                    let rest = &s[i + 6..];
+                    rest == "HEAD" || rest == "index" || rest.starts_with("refs/")
+                }
+            }
+        });
+        if relevant { let _ = tx.send(true); }
+    })
+    .map_err(|e| e.to_string())?;
+    w.watch(Path::new(&root), RecursiveMode::Recursive).map_err(|e| e.to_string())?;
+    *slot = Some(w);
+    std::thread::spawn(move || {
+        // Ends when the watcher (and with it the sender) is dropped.
+        while rx.recv().is_ok() {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            while rx.try_recv().is_ok() {}
+            let _ = app.emit("repo-changed", ());
+        }
+    });
+    Ok(())
+}
+
 struct PendingUpdate(std::sync::Mutex<Option<tauri_plugin_updater::Update>>);
 
 #[tauri::command]
@@ -1252,6 +1461,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(PendingUpdate(Default::default()))
+        .manage(RepoWatcher::default())
         .invoke_handler(tauri::generate_handler![
             get_settings,
             set_settings,
@@ -1289,7 +1499,10 @@ fn main() {
             app_version,
             create_sample,
             check_update,
-            install_update
+            install_update,
+            watch_repo,
+            broken_links,
+            fix_links
         ])
         .setup(|app| {
             #[cfg_attr(not(debug_assertions), allow(unused_mut))]
