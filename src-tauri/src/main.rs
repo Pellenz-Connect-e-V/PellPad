@@ -31,6 +31,96 @@ fn git_exe() -> &'static PathBuf {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Log file: %LOCALAPPDATA%\PellPad\logs\pellpad.log (test app: PellPad-data\logs).
+// Errors from Git, sync, updates and the UI. At most 1 MB, then it moves to pellpad.1.log
+// (and that to .2.log), so it never grows beyond about 3 MB. No file contents, no secrets.
+// ---------------------------------------------------------------------------
+
+fn log_dir() -> Option<PathBuf> {
+    let dir = if cfg!(debug_assertions) {
+        std::env::current_exe().ok()?.parent()?.join("PellPad-data").join("logs")
+    } else {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("PellPad").join("logs")
+    };
+    fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// Hides credentials that Git sometimes prints inside URLs (https://user:token@host).
+fn redact(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("://") {
+        out.push_str(&rest[..i + 3]);
+        rest = &rest[i + 3..];
+        let end = rest.find(|c: char| c == '/' || c.is_whitespace()).unwrap_or(rest.len());
+        if let Some(at) = rest[..end].rfind('@') {
+            out.push_str("***");
+            rest = &rest[at..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+static LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn log_line(level: &str, msg: &str) {
+    use std::io::Write;
+    let Some(dir) = log_dir() else { return };
+    let _g = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = dir.join("pellpad.log");
+    if fs::metadata(&path).map(|m| m.len() > 1_000_000).unwrap_or(false) {
+        let _ = fs::rename(dir.join("pellpad.1.log"), dir.join("pellpad.2.log"));
+        let _ = fs::rename(&path, dir.join("pellpad.1.log"));
+    }
+    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    let ts = now
+        .format(time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]:[second]"))
+        .unwrap_or_default();
+    let text = redact(msg.trim()).replace("\r\n", "\n").replace('\n', "\n    ");
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{ts} {level:<5} {text}");
+    }
+}
+
+/// Git commands whose failure is worth recording. Read-only probes fail by design.
+fn log_git_failure(root: &Path, args: &[&str], o: &GitOut) {
+    const WATCH: &[&str] = &[
+        "add", "commit", "push", "pull", "fetch", "rebase", "merge", "checkout", "switch", "rm", "mv",
+        "stash", "reset", "clone", "init", "remote", "branch", "restore", "revert", "cherry-pick", "tag",
+    ];
+    if o.ok || !args.first().is_some_and(|a| WATCH.contains(a)) { return; }
+    if args[0] == "remote" && !matches!(args.get(1), Some(&("add" | "set-url" | "remove" | "rename"))) { return; }
+    // A commit message is user text; keep only the command shape.
+    let shown: Vec<&str> = args.iter().scan(false, |skip, a| {
+        let v = if *skip { "<…>" } else { a };
+        *skip = *a == "-m";
+        Some(v)
+    }).collect();
+    log_line("GIT", &format!(
+        "git {} (in {})\n{}\n{}",
+        shown.join(" "),
+        root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        o.stderr.trim(),
+        o.stdout.trim()
+    ));
+}
+
+#[tauri::command]
+fn log_message(level: String, message: String) {
+    let lvl = match level.as_str() { "error" => "ERROR", "warn" => "WARN", _ => "INFO" };
+    log_line(lvl, &message.chars().take(4000).collect::<String>());
+}
+
+#[tauri::command]
+fn log_file() -> Option<String> {
+    let p = log_dir()?.join("pellpad.log");
+    if !p.exists() { let _ = fs::write(&p, ""); }
+    Some(p.to_string_lossy().to_string())
+}
+
 fn git_command() -> Command { Command::new(git_exe()) }
 
 struct GitOut {
@@ -54,11 +144,13 @@ fn run_git(root: &Path, args: &[&str]) -> Result<GitOut, String> {
     let out = c
         .output()
         .map_err(|e| format!("Git konnte nicht gestartet werden. Ist Git installiert? ({e})"))?;
-    Ok(GitOut {
+    let o = GitOut {
         ok: out.status.success(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    })
+    };
+    log_git_failure(root, args, &o);
+    Ok(o)
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String, String> {
@@ -698,9 +790,20 @@ fn do_sync(root: &Path, strategy: Option<&str>) -> Result<SyncResult, String> {
 #[tauri::command]
 async fn sync(root: String, strategy: Option<String>) -> Result<SyncResult, String> {
     let r = PathBuf::from(root);
-    tauri::async_runtime::spawn_blocking(move || do_sync(&r, strategy.as_deref()))
+    let name = r.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let res = tauri::async_runtime::spawn_blocking(move || do_sync(&r, strategy.as_deref()))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    match &res {
+        Ok(s) if !matches!(s.state.as_str(), "ok" | "noremote" | "offline") => {
+            log_line("SYNC", &format!("{name}: {} {}", s.state, s.message));
+            if !s.conflicts.is_empty() { log_line("SYNC", &format!("{name}: Konflikte in {}", s.conflicts.join(", "))); }
+        }
+        Ok(s) if s.state == "offline" => log_line("INFO", &format!("{name}: offline")),
+        Err(e) => log_line("SYNC", &format!("{name}: {e}")),
+        _ => {}
+    }
+    res
 }
 
 #[derive(Serialize)]
@@ -1432,8 +1535,9 @@ async fn check_update(app: tauri::AppHandle, pending: tauri::State<'_, PendingUp
         if let Ok(k) = std::env::var("PELLPAD_UPDATE_PUBKEY") { b = b.pubkey(k); }
     }
     let up = b.build().map_err(|e| e.to_string())?.check().await
-        .map_err(|e| format!("Updateprüfung fehlgeschlagen: {e}"))?;
+        .map_err(|e| { let m = format!("Updateprüfung fehlgeschlagen: {e}"); log_line("UPDATE", &m); m })?;
     let Some(u) = up else { return Ok(serde_json::Value::Null) };
+    log_line("UPDATE", &format!("Update gefunden: {} (installiert {})", u.version, u.current_version));
     let info = serde_json::json!({
         "version": u.version, "current": u.current_version,
         "notes": u.body, "date": u.date.map(|d| d.to_string()),
@@ -1452,14 +1556,24 @@ async fn install_update(app: tauri::AppHandle, pending: tauri::State<'_, Pending
     let bytes = u
         .download(move |n, total| { got += n; let _ = a.emit("update-progress", (got, total)); }, || {})
         .await
-        .map_err(|e| format!("Update verworfen: {e}"))?;
+        .map_err(|e| { let m = format!("Update verworfen: {e}"); log_line("UPDATE", &m); m })?;
+    log_line("UPDATE", &format!("Update {} geladen und Signatur geprüft, wird installiert", u.version));
     #[cfg(debug_assertions)]
     if std::env::var("PELLPAD_UPDATE_DRYRUN").is_ok() { return Ok(()); }
-    u.install(bytes).map_err(|e| format!("Installation fehlgeschlagen: {e}"))?;
+    u.install(bytes).map_err(|e| { let m = format!("Installation fehlgeschlagen: {e}"); log_line("UPDATE", &m); m })?;
     app.restart();
 }
 
 fn main() {
+    std::panic::set_hook(Box::new(|info| log_line("PANIC", &info.to_string())));
+    log_line("INFO", &format!(
+        "PellPad {} gestartet, {}",
+        env!("CARGO_PKG_VERSION"),
+        run_git(&std::env::temp_dir(), &["--version"]).ok()
+            .map(|o| o.stdout.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Git nicht gefunden".into())
+    ));
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -1506,6 +1620,8 @@ fn main() {
             install_update,
             watch_repo,
             changelog,
+            log_message,
+            log_file,
             broken_links,
             fix_links
         ])
@@ -1529,4 +1645,23 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("PellPad konnte nicht gestartet werden");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact;
+
+    #[test]
+    fn redact_hides_url_credentials() {
+        assert_eq!(redact("fatal: https://user:tok3n@github.com/a/b.git failed"), "fatal: https://***@github.com/a/b.git failed");
+        assert_eq!(redact("https://github.com/a/b.git"), "https://github.com/a/b.git");
+        assert_eq!(redact("x ssh://git@host:22/r and https://t@h"), "x ssh://***@host:22/r and https://***@h");
+    }
+
+    #[test]
+    fn changelog_has_current_version() {
+        let log = include_str!("../../CHANGELOG.md");
+        let head = format!("## [{}]", env!("CARGO_PKG_VERSION"));
+        assert!(log.contains(&head), "CHANGELOG.md fehlt der Abschnitt {head}");
+    }
 }

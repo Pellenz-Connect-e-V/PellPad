@@ -2,6 +2,13 @@
 
 Alle Änderungen an PellPad, die neueste Version zuerst. Der Abschnitt einer Version erscheint im Update-Dialog und nach dem Update unter „Was ist neu“.
 
+## [0.1.4] - 2026-12-20
+
+### Neu
+
+- Logdatei: PellPad protokolliert Fehler von Git, beim Synchronisieren, bei Updates und in der Oberfläche in `%LOCALAPPDATA%\PellPad\logs\pellpad.log`. Die Datei wird höchstens etwa 3 MB groß, Zugangsdaten werden ausgeblendet und Dateiinhalte nicht gespeichert.
+- „Logdatei zeigen“ in den Einstellungen unter „Updates“, im Sync-Fehler-Dialog und in der Befehlspalette.
+
 ## [0.1.3] - 2026-12-20
 
 ### Neu

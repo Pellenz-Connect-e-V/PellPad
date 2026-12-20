@@ -54,7 +54,7 @@ function cmpVersion(a, b) {
 }
 
 function entriesHtml(list) {
-  return list.map((e) => `<section class="log-ver"><h4>${esc(e.version)}${e.date ? ` <span class="muted">${esc(new Date(e.date).toLocaleDateString('de-DE'))}</span>` : ''}</h4>${notesHtml(e.body)}</section>`).join('');
+  return list.map((e) => `<section class="log-ver"><h4>${esc(e.version)}${e.date && !isNaN(new Date(e.date)) ? ` <span class="muted">${esc(new Date(e.date).toLocaleDateString('de-DE'))}</span>` : ''}</h4>${notesHtml(e.body)}</section>`).join('');
 }
 
 async function showChangelog() {

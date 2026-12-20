@@ -63,7 +63,20 @@ const basename = (p) => p.split('/').pop();
 const dirname = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
+/* Writes to the log file (%LOCALAPPDATA%\PellPad\logs). Never pass file contents or secrets. */
+function logMsg(level, msg) {
+  try { window.__TAURI__.core.invoke('log_message', { level, message: String(msg) }).catch(() => {}); } catch {}
+}
+window.addEventListener('error', (e) => logMsg('error', `Oberfläche: ${e.message} (${(e.filename || '').split('/').pop()}:${e.lineno})`));
+window.addEventListener('unhandledrejection', (e) => logMsg('error', `Oberfläche: ${errText(e.reason)}`));
+
+async function openLogFolder() {
+  const p = await invoke('log_file').catch(() => null);
+  if (p) T.opener.revealItemInDir(p); else toast('Der Log-Ordner konnte nicht angelegt werden.', 'error');
+}
+
 function toast(msg, kind = '', ms = 3200) {
+  if (kind === 'error') logMsg('error', msg);
   const el = document.createElement('div');
   el.className = 'toast ' + kind;
   el.textContent = msg;
@@ -881,9 +894,11 @@ async function showSyncError() {
       <div class="sync-err-actions">
         <button type="button" class="ghost" id="se-copy">${icon('article')}Meldung kopieren</button>
         <button type="button" class="ghost" id="se-git">${icon('git-branch')}Git-Verwaltung</button>
+        <button type="button" class="ghost" id="se-log">${icon('file-text')}Logdatei</button>
       </div>`,
     onOpen: (f) => {
       f.querySelector('#se-copy').onclick = () => navigator.clipboard.writeText(msg).then(() => toast('Meldung kopiert'));
+      f.querySelector('#se-log').onclick = () => openLogFolder();
       f.querySelector('#se-git').onclick = () => { $('#modal-cancel').click(); openGitManager(); };
     },
   });

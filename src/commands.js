@@ -34,6 +34,7 @@ const COMMANDS = [
   { id: 'outline', g: 'Ansicht', label: 'Gliederung ein/aus', keys: { ctrl: 1, shift: 1, k: 'o' }, show: 'Strg+Shift+O', when: needMd, run: () => toggleOutline() },
   { id: 'shortcuts', g: 'Ansicht', label: 'Tastenkürzel ändern', keys: { c: 'F1' }, show: 'F1', run: () => showShortcuts() },
   { id: 'settings', g: 'Ansicht', label: 'Einstellungen', keys: { ctrl: 1, k: ',' }, show: 'Strg+,', run: () => openSettings() },
+  { id: 'logfile', g: 'Ansicht', label: 'Logdatei im Explorer zeigen', run: () => openLogFolder() },
   { id: 'changelog', g: 'Ansicht', label: 'Änderungen in PellPad (Changelog)', run: () => showChangelog() },
 
   // Ansible
