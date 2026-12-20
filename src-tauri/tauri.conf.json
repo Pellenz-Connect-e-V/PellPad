@@ -48,7 +48,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNGMDQ4MENEMkRFMTA3MzYKUldRMkIrRXR6WUFFUHdYbk9RUXo0NkVHNitZTUdOb3hGdGMwNmUxenpSYnNxd2xvTUsyUG5PSngK",
       "endpoints": [
         "https://github.com/Pellenz-Connect-e-V/PellPad/releases/latest/download/latest.json"
       ],
