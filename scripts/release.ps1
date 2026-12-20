@@ -64,8 +64,19 @@ $latest = [ordered]@{
 $latestPath = Join-Path (Split-Path $setup) 'latest.json'
 Write-Text $latestPath ($latest | ConvertTo-Json -Depth 5)
 
-# 6. Publish.
-$ghArgs = @("v$Version", $setup, $latestPath, '--repo', $repo, '--title', "PellPad $Version", '--notes', $Notes)
+# 6. Commit the version bump, so the tag points at the source this installer was built from.
+Push-Location $root
+try {
+  git add src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+  git diff --cached --quiet
+  if ($LASTEXITCODE -ne 0) { git commit -q -m "Version $Version"; if ($LASTEXITCODE -ne 0) { throw "Commit fehlgeschlagen." } }
+  git push -q
+  if ($LASTEXITCODE -ne 0) { throw "Push fehlgeschlagen." }
+  $commit = (git rev-parse HEAD).Trim()
+} finally { Pop-Location }
+
+# 7. Publish.
+$ghArgs = @("v$Version", $setup, $latestPath, '--repo', $repo, '--target', $commit, '--title', "PellPad $Version", '--notes', $Notes)
 if ($Draft) { $ghArgs += '--draft' }
 gh release create @ghArgs
 Write-Host "Veröffentlicht: https://github.com/$repo/releases/tag/v$Version"
