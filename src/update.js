@@ -72,8 +72,10 @@ async function showWhatsNew() {
   if (!current) return;
   const seen = s.seenVersion;
   if (seen !== current) { s.seenVersion = current; persist(); }
-  if (!seen || cmpVersion(current, seen) <= 0) return; // fresh install or downgrade: stay quiet
-  const news = (await changelogEntries()).filter((e) => cmpVersion(e.version, seen) > 0 && cmpVersion(e.version, current) <= 0);
+  // Versions before 0.1.3 did not remember what was seen: existing settings mean an update.
+  const upgraded = seen ? cmpVersion(current, seen) > 0 : !!(s.sampleDone || s.recent?.length);
+  if (!upgraded) return; // fresh install or downgrade: stay quiet
+  const news = (await changelogEntries()).filter((e) => (seen ? cmpVersion(e.version, seen) > 0 : e.version === current) && cmpVersion(e.version, current) <= 0);
   if (!news.length) return;
   await modal({
     title: `Was ist neu in PellPad ${current}`, wide: true, ok: 'Alles klar', cancel: null,
