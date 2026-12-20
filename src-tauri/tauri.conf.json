@@ -25,6 +25,9 @@
       "nsis"
     ],
     "createUpdaterArtifacts": true,
+    "resources": {
+      "installer/git/PortableGit-64-bit.7z.exe": "git-setup/PortableGit-64-bit.7z.exe"
+    },
     "icon": [
       "icons/icon.ico",
       "icons/icon.png"

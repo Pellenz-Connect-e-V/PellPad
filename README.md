@@ -70,6 +70,7 @@ Du brauchst:
 git clone https://github.com/Pellenz-Connect-e-V/PellPad.git
 cd PellPad
 npm install
+.\scripts\fetch-git.ps1   # lädt das mitgelieferte PortableGit (einmalig, wird nicht committet)
 npx tauri dev
 ```
 

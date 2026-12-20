@@ -1289,6 +1289,7 @@ fn main() {
             install_update
         ])
         .setup(|app| {
+            #[cfg_attr(not(debug_assertions), allow(unused_mut))]
             let mut b = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
                 .title("PellPad")
                 .inner_size(1240.0, 820.0)
