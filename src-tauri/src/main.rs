@@ -1094,8 +1094,11 @@ fn credential_for(host: &str, interactive: bool) -> Option<Cred> {
     Some(c)
 }
 
+/// Host whose Git credentials belong to this server. github.com serves its API from
+/// api.github.com, but logins (and the Git Credential Manager's OAuth page) live on github.com.
 fn host_of(base: &str) -> String {
-    base.split("://").nth(1).unwrap_or(base).split('/').next().unwrap_or("").to_string()
+    let host = base.split("://").nth(1).unwrap_or(base).split('/').next().unwrap_or("").to_ascii_lowercase();
+    if host == "api.github.com" { "github.com".into() } else { host }
 }
 
 /// Is a login available for this server? interactive=true may show the Git Credential Manager sign-in.
