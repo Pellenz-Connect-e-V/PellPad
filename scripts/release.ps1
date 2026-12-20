@@ -86,7 +86,10 @@ try {
 } finally { Pop-Location }
 
 # 7. Publish.
-$ghArgs = @("v$Version", $setup, $latestPath, '--repo', $repo, '--target', $commit, '--title', "PellPad $Version", '--notes', $Notes)
+# Notes go in as a UTF-8 file: as an argument, Windows PowerShell 5.1 would mangle umlauts and quotes.
+$notesPath = Join-Path (Split-Path $setup) 'release-notes.md'
+Write-Text $notesPath $Notes
+$ghArgs = @("v$Version", $setup, $latestPath, '--repo', $repo, '--target', $commit, '--title', "PellPad $Version", '--notes-file', $notesPath)
 if ($Draft) { $ghArgs += '--draft' }
 gh release create @ghArgs
 Write-Host "Veröffentlicht: https://github.com/$repo/releases/tag/v$Version"

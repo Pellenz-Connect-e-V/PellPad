@@ -2,6 +2,17 @@
 
 Alle Änderungen an PellPad, die neueste Version zuerst. Der Abschnitt einer Version erscheint im Update-Dialog und nach dem Update unter „Was ist neu“.
 
+## [0.1.3] - 2026-12-20
+
+### Neu
+
+- Was ist neu: Nach einem Update zeigt PellPad einmal, was sich geändert hat. Wer Versionen übersprungen hat, sieht alle dazwischen.
+- Alle Änderungen jederzeit nachlesen: in den Einstellungen unter „Updates“ oder in der Befehlspalette mit „Änderungen in PellPad“.
+
+### Verbessert
+
+- Der Update-Dialog zeigt die Neuerungen als übersichtliche Liste.
+
 ## [0.1.2] - 2026-12-20
 
 ### Neu
