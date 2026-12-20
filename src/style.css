@@ -594,7 +594,7 @@ body.dark { --cm-key: #7dd3fc; --cm-string: #86efac; --cm-number: #fcd34d; --cm-
 #sb-update:disabled { opacity: 1; cursor: progress; }
 .upd-ver { margin: 0 0 12px; }
 .upd-ver .muted { color: var(--muted); }
-.upd-notes { max-height: 240px; overflow: auto; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--bg); font-size: 13px; line-height: 1.55; margin-bottom: 10px; user-select: text; }
+.upd-notes { max-height: 300px; overflow: auto; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--bg); font-size: 13px; line-height: 1.55; margin-bottom: 10px; user-select: text; }
 
 /* ---------- Settings dialog ---------- */
 #modal.settings { width: min(880px, 94vw); padding: 18px 0 16px; }
@@ -657,3 +657,15 @@ body.dark .swatches span { background: var(--sw-d); }
 #modal-body .link-fixes { max-height: 320px; overflow: auto; margin: 10px 0; border: 1px solid var(--line); border-radius: var(--r-ctl); padding: 4px 10px; }
 #modal-body .link-fix small { font-family: var(--mono); font-size: 11.5px; word-break: break-all; }
 #modal-body .link-fix s { color: var(--muted); }
+
+/* Changelog */
+.upd-notes h4 { margin: 0 0 6px; font-size: 14px; }
+.upd-notes h4 .muted { font-weight: 400; color: var(--muted); font-size: 12px; margin-left: 6px; }
+.upd-notes h5 { margin: 10px 0 4px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.upd-notes h5:first-child { margin-top: 0; }
+.upd-notes ul { margin: 0 0 4px; padding-left: 18px; }
+.upd-notes li { margin: 2px 0; }
+.upd-notes p { margin: 0 0 6px; }
+.upd-notes code { font: 12px var(--mono); background: var(--side); border-radius: 4px; padding: 0 4px; }
+.upd-notes.log-all { max-height: 56vh; }
+.upd-notes .log-ver + .log-ver { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }

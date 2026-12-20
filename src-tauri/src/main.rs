@@ -1414,6 +1414,10 @@ struct PendingUpdate(std::sync::Mutex<Option<tauri_plugin_updater::Update>>);
 #[tauri::command]
 fn app_version(app: tauri::AppHandle) -> String { app.package_info().version.to_string() }
 
+/// The changelog compiled into the app, so "Was ist neu" works offline.
+#[tauri::command]
+fn changelog() -> &'static str { include_str!("../../CHANGELOG.md") }
+
 #[tauri::command]
 async fn check_update(app: tauri::AppHandle, pending: tauri::State<'_, PendingUpdate>) -> Result<serde_json::Value, String> {
     use tauri_plugin_updater::UpdaterExt;
@@ -1501,6 +1505,7 @@ fn main() {
             check_update,
             install_update,
             watch_repo,
+            changelog,
             broken_links,
             fix_links
         ])

@@ -91,6 +91,7 @@ async function openSettings(tab = 'look') {
         <div><b>PellPad ${esc(UPD.current || '')}</b><small id="set-upd-msg">Updates sind signiert. PellPad installiert nur, was mit dem PellPad-Schlüssel unterschrieben ist.</small></div>
         <button type="button" id="set-upd">${icon('arrows-clockwise')}Nach Updates suchen</button>
       </div>
+      <div class="help"><a href="#" id="set-log">Alle Änderungen ansehen</a></div>
       <div class="checks">${check('autoUpdate', s.autoUpdate !== false, 'Beim Start nach Updates suchen', 'Höchstens einmal am Tag. Installiert wird erst nach deiner Bestätigung.')}</div>`,
   };
 
@@ -99,7 +100,7 @@ async function openSettings(tab = 'look') {
     <div class="set-panels">${SETTING_TABS.map(([id]) => `<section data-panel="${id}"${id === tab ? '' : ' hidden'}>${panels[id]}</section>`).join('')}</div>
   </div>`;
 
-  let goGit = false;
+  let goGit = false; let goLog = false;
   const r = await modal({
     title: 'Einstellungen', ok: 'Übernehmen', cls: 'settings', body,
     onOpen: (form) => {
@@ -122,6 +123,7 @@ async function openSettings(tab = 'look') {
       const col = form.querySelector('[name=accentCustom]');
       col.oninput = () => { form.querySelector('[name=accent][value=custom]').checked = true; preview(); };
       $('#set-gm').onclick = (e) => { e.preventDefault(); goGit = true; form.requestSubmit(); };
+      $('#set-log').onclick = (e) => { e.preventDefault(); goLog = true; form.requestSubmit(); };
       $('#set-upd').onclick = async () => {
         const b = $('#set-upd'); const m = $('#set-upd-msg');
         b.disabled = true; m.textContent = 'Suche ...';
@@ -142,4 +144,5 @@ async function openSettings(tab = 'look') {
   s.askCommitMessage = r.askCommitMessage; s.watchRemote = r.watchRemote; s.spellcheck = r.spellcheck; s.autoUpdate = r.autoUpdate;
   persist(); applyTheme(); startPeriodic(); applySpellcheck();
   if (goGit) setTimeout(() => openGitManager(), 0);
+  if (goLog) setTimeout(() => showChangelog(), 0);
 }

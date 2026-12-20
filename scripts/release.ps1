@@ -1,5 +1,7 @@
 ﻿# Builds the signed PellPad installer and publishes it as a GitHub release.
-#   .\scripts\release.ps1 -Version 0.2.0 -Notes "Was ist neu"
+#   .\scripts\release.ps1 -Version 0.2.0
+# The release notes come from the "## [0.2.0]" section of CHANGELOG.md (write it first).
+# -Notes "..." overrides them.
 # Needs: gh (signed in), your update key (default %USERPROFILE%\.tauri\pellpad.key + .pub).
 param(
   [Parameter(Mandatory)] [string] $Version,
@@ -23,6 +25,14 @@ if ($conf.plugins.updater.pubkey -ne $pub) { throw "Der öffentliche Schlüssel 
 $endpoint = $conf.plugins.updater.endpoints[0]
 if ($endpoint -notmatch 'github\.com/([^/]+/[^/]+)/releases') { throw "Update-Adresse in tauri.conf.json ist nicht gesetzt: $endpoint" }
 $repo = $Matches[1]
+
+# 2a. Release notes: the version's section of CHANGELOG.md, also shown in the app.
+if (-not $Notes) {
+  $log = Read-Text (Join-Path $root 'CHANGELOG.md')
+  $m = [regex]::Match($log, "(?ms)^## \[$([regex]::Escape($Version))\][^\n]*\n(.*?)(?=^## \[|\z)")
+  if (-not $m.Success -or -not $m.Groups[1].Value.Trim()) { throw "CHANGELOG.md hat keinen Abschnitt `"## [$Version]`". Bitte zuerst eintragen." }
+  $Notes = $m.Groups[1].Value.Trim()
+}
 
 # 2. Version: never go backwards (the app refuses older versions anyway). The first release may
 #    use the version that is already set; GitHub refuses a tag that exists.
@@ -67,7 +77,7 @@ Write-Text $latestPath ($latest | ConvertTo-Json -Depth 5)
 # 6. Commit the version bump, so the tag points at the source this installer was built from.
 Push-Location $root
 try {
-  git add src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+  git add src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock CHANGELOG.md
   git diff --cached --quiet
   if ($LASTEXITCODE -ne 0) { git commit -q -m "Version $Version"; if ($LASTEXITCODE -ne 0) { throw "Commit fehlgeschlagen." } }
   git push -q

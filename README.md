@@ -98,7 +98,7 @@ npx tauri dev
 
 ## Mitmachen
 
-Fehler und Ideen gerne als [Issue](https://github.com/Pellenz-Connect-e-V/PellPad/issues). Pull Requests sind willkommen. Bitte beschreibe kurz, was sich ändert und wie du es getestet hast.
+Fehler und Ideen gerne als [Issue](https://github.com/Pellenz-Connect-e-V/PellPad/issues). Pull Requests sind willkommen. Bitte beschreibe kurz, was sich ändert und wie du es getestet hast. Was sich für Nutzer ändert, trag bitte oben in [CHANGELOG.md](CHANGELOG.md) ein.
 
 ## Lizenz
 

@@ -1209,6 +1209,7 @@ window.addEventListener('focus', debounce(() => {
   if (state.settings.lastRepo) await openRepo(state.settings.lastRepo, { silent: true });
   if (!state.root && !state.settings.sampleDone) await firstRun();
   if (!state.root) { document.body.classList.add('no-repo'); renderRecent(); }
+  await showWhatsNew();
   autoCheckUpdate();
 })();
 
