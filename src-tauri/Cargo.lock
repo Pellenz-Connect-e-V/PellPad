@@ -2623,7 +2623,7 @@ dependencies = [
 
 [[package]]
 name = "pellpad"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "notify",
  "reqwest 0.12.28",
