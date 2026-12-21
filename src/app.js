@@ -105,7 +105,10 @@ function relTime(d) {
 
 /* ---------------------------------------------------------------- modals */
 
+let closeModal = null; // answers the open dialog with "cancelled"
+const modalOpen = () => !$('#modal-backdrop').hidden;
 function modal({ title, body = '', ok = 'OK', cancel = 'Abbrechen', danger = false, wide = false, cls = '', onOpen }) {
+  if (closeModal) closeModal(); // never leave an earlier dialog waiting forever
   return new Promise((resolve) => {
     $('#modal').className = [wide && 'wide', cls].filter(Boolean).join(' ');
     $('#modal-title').textContent = title;
@@ -119,10 +122,12 @@ function modal({ title, body = '', ok = 'OK', cancel = 'Abbrechen', danger = fal
     $('#modal-backdrop').hidden = false;
     const form = $('#modal');
     const done = (v) => {
+      closeModal = null;
       $('#modal-backdrop').hidden = true;
       form.onsubmit = null; $('#modal-cancel').onclick = null; document.removeEventListener('keydown', onKey, true);
       resolve(v);
     };
+    closeModal = () => done(null);
     const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(null); } };
     document.addEventListener('keydown', onKey, true);
     form.onsubmit = (e) => {
@@ -826,6 +831,7 @@ async function doSync({ reason = 'manual', strategy = null } = {}) {
   if (r.pulled) await afterPull();
   if (r.state === 'ok') { state.remoteChanged = new Set(); hideIncoming(); renderTree(); }
   renderSync();
+  if (diskAgain) { diskAgain = false; onDiskChange(); }
 }
 
 async function afterPull(where = 'auf dem Server') {
@@ -985,12 +991,18 @@ $('#history-list').addEventListener('click', async (e) => {
     $('#history-preview-label').textContent = `Stand ${li.querySelector('.hl-meta').textContent.split(' · ')[0]}`;
     $('#history-preview-wrap').hidden = false;
     const dark = document.body.classList.contains('dark');
-    Vditor.preview($('#history-preview'), text, { cdn: CDN, mode: dark ? 'dark' : 'light', ...previewOpts(dark) });
+    const plainText = !!(state.plain || state.code);
+    $('#history-preview').classList.toggle('raw', plainText);
+    if (plainText) $('#history-preview').textContent = text;
+    else Vditor.preview($('#history-preview'), text, { cdn: CDN, mode: dark ? 'dark' : 'light', ...previewOpts(dark) });
   } catch (err) { toast(errText(err), 'error'); }
 });
 $('#history-restore').onclick = () => {
   if (!state.historySel) return;
-  vditor.setValue(state.historySel.text, true);
+  const text = state.historySel.text.replace(/\r\n/g, '\n');
+  if (state.plain) $('#plain').value = text;
+  else if (state.code) codeEditor().set(text, state.code);
+  else vditor.setValue(text, true);
   onInput();
   toast('Alte Version eingesetzt. Mit Strg+S als neuen Commit speichern.');
 };
@@ -1164,15 +1176,16 @@ T.window.getCurrentWindow().onCloseRequested(async (ev) => {
 
 /* Links that point nowhere after files were moved or renamed. The backend finds the file with
    the same name elsewhere in the repo; the user picks which links to rewrite. */
-let linkCheckKey = '';
+const linksDismissed = new Set(); // "Nicht jetzt" counts until PellPad is restarted
+const linkKey = (f) => [state.root, f.file, f.old, f.new].join('|');
+let linkTimer = 0;
 async function checkLinks({ quiet = true } = {}) {
   if (!state.root) return;
   let fixes = await invoke('broken_links', { root: state.root }).catch(() => []);
   if (state.dirty) fixes = fixes.filter((f) => f.file !== state.current);
-  if (!fixes.length) { linkCheckKey = ''; if (!quiet) toast('Alle Links zeigen auf vorhandene Dateien.'); return; }
-  const key = JSON.stringify(fixes);
-  if (quiet && key === linkCheckKey) return; // already offered, do not nag
-  linkCheckKey = key;
+  if (quiet) fixes = fixes.filter((f) => !linksDismissed.has(linkKey(f)));
+  if (!fixes.length) { if (!quiet) toast('Alle Links zeigen auf vorhandene Dateien.'); return; }
+  if (quiet && modalOpen()) { clearTimeout(linkTimer); linkTimer = setTimeout(() => checkLinks(), 3000); return; } // do not replace an open dialog
   const files = new Set(fixes.map((f) => f.file)).size;
   const rows = fixes.map((f, i) => `<label class="check link-fix"><input type="checkbox" name="f${i}" checked><span><b>${esc(f.file)}</b>, Zeile ${f.line}<small><s>${esc(f.old)}</s><br>${esc(f.new)}</small></span></label>`).join('');
   const r = await modal({
@@ -1180,13 +1193,13 @@ async function checkLinks({ quiet = true } = {}) {
     wide: true, ok: 'Links anpassen', cancel: 'Nicht jetzt',
     body: `<p>Nach dem Verschieben oder Umbenennen zeigen Links in ${files === 1 ? 'einer Datei' : `${files} Dateien`} auf alte Orte. PellPad hat die Dateien hier gefunden:</p><div class="link-fixes">${rows}</div><div class="help">Die Änderung wird als ein Commit gespeichert.</div>`,
   });
+  fixes.forEach((f, i) => { if (!r || !r['f' + i]) linksDismissed.add(linkKey(f)); });
   if (!r) return;
   const pick = fixes.filter((_, i) => r['f' + i]);
   if (!pick.length) return;
   try {
     const changed = await invoke('fix_links', { root: state.root, fixes: pick });
     toast(`${pick.length} Link${pick.length === 1 ? '' : 's'} in ${changed.length} Datei${changed.length === 1 ? '' : 'en'} angepasst`);
-    linkCheckKey = '';
     await afterPull('außerhalb von PellPad');
     scheduleSync();
   } catch (e) { toast(errText(e), 'error'); }
@@ -1196,7 +1209,8 @@ async function checkLinks({ quiet = true } = {}) {
    folder and sends "repo-changed". Reload the tree and the open file; unsaved edits stay. */
 let diskBusy = false; let diskAgain = false;
 async function onDiskChange() {
-  if (!state.root || state.syncing) return;
+  if (!state.root) return;
+  if (state.syncing) { diskAgain = true; return; } // doSync picks it up when it is done
   if (diskBusy) { diskAgain = true; return; }
   diskBusy = true;
   try { await afterPull('außerhalb von PellPad'); await checkLinks(); } catch {}

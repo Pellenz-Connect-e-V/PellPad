@@ -135,7 +135,9 @@ fn run_git(root: &Path, args: &[&str]) -> Result<GitOut, String> {
         .arg("core.quotepath=off")
         .args(args)
         .current_dir(root)
-        .env("GIT_TERMINAL_PROMPT", "0");
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // Reading the status must not take index.lock: that breaks a commit running elsewhere.
+        .env("GIT_OPTIONAL_LOCKS", "0");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -272,6 +274,30 @@ async fn create_sample(app: tauri::AppHandle, files: Vec<(String, Vec<u8>)>) -> 
     .map_err(|e| e.to_string())?
 }
 
+/// Held while files are written and committed and while a pull rewrites the working copy, so
+/// that saving during a sync never lands in the middle of a rebase.
+static REPO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn repo_lock() -> std::sync::MutexGuard<'static, ()> {
+    REPO_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Text of a file: UTF-8, or Windows-1252 for old Windows files. Saving writes UTF-8.
+fn decode_text(bytes: Vec<u8>) -> Result<String, String> {
+    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) || bytes.contains(&0) {
+        return Err("Diese Datei ist kein UTF-8-Text (zum Beispiel UTF-16) und kann nicht bearbeitet werden.".into());
+    }
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}',
+        '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+    ];
+    Ok(String::from_utf8(bytes).unwrap_or_else(|e| {
+        e.into_bytes().into_iter()
+            .map(|b| if (0x80..0xA0).contains(&b) { HIGH[(b - 0x80) as usize] } else { b as char })
+            .collect()
+    }))
+}
+
 fn has_staged(root: &Path, paths: &[&str]) -> Result<bool, String> {
     let mut args = vec!["diff", "--cached", "--quiet", "--"];
     args.extend_from_slice(paths);
@@ -303,13 +329,16 @@ fn commit_paths(root: &Path, message: &str, paths: &[&str]) -> Result<bool, Stri
 
 fn is_network_error(e: &str) -> bool {
     let l = e.to_lowercase();
+    // "unable to access" and "could not read from remote" are not listed: Git also prints them
+    // for a refused login, a missing repository or a certificate problem.
     [
         "could not resolve host",
-        "unable to access",
         "failed to connect",
+        "couldn't connect to server",
+        "could not connect to server",
         "connection timed out",
         "connection refused",
-        "could not read from remote",
+        "connection was reset",
         "network is unreachable",
         "operation timed out",
         "ssh: connect to host",
@@ -324,7 +353,9 @@ fn is_auth_error(e: &str) -> bool {
     l.contains("authentication failed")
         || l.contains("permission denied")
         || l.contains("terminal prompts disabled")
-        || l.contains("403")
+        || l.contains("could not read username")
+        || l.contains("returned error: 401")
+        || l.contains("returned error: 403")
 }
 
 // ---------------------------------------------------------------------------
@@ -357,7 +388,10 @@ async fn get_settings() -> serde_json::Value {
 async fn set_settings(settings: serde_json::Value) -> Result<(), String> {
     let d = data_dir().ok_or("Einstellungsordner ist nicht beschreibbar")?;
     let s = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-    fs::write(d.join("settings.json"), s).map_err(|e| e.to_string())
+    // Write aside and swap, so a crash or full disk never leaves half a settings file.
+    let tmp = d.join("settings.json.tmp");
+    fs::write(&tmp, s).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, d.join("settings.json")).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -426,7 +460,7 @@ async fn read_file(root: String, rel: String) -> Result<String, String> {
     require_md(&rel)?;
     let p = safe_path(&root, &rel)?;
     let bytes = fs::read(&p).map_err(|e| e.to_string())?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    decode_text(bytes)
 }
 
 #[derive(Serialize)]
@@ -443,6 +477,7 @@ async fn save_file(
 ) -> Result<SaveResult, String> {
     require_md(&rel)?;
     let p = safe_path(&root, &rel)?;
+    let _lock = repo_lock();
     fs::write(&p, content.as_bytes()).map_err(|e| e.to_string())?;
     let msg = message
         .filter(|m| !m.trim().is_empty())
@@ -455,6 +490,7 @@ async fn save_file(
 async fn create_file(root: String, rel: String, content: Option<String>) -> Result<(), String> {
     require_md(&rel)?;
     let p = safe_path(&root, &rel)?;
+    let _lock = repo_lock();
     if p.exists() {
         return Err("Die Datei existiert bereits.".into());
     }
@@ -482,18 +518,30 @@ async fn rename_file(root: String, from: String, to: String) -> Result<(), Strin
     require_md(&to)?;
     let a = safe_path(&root, &from)?;
     let b = safe_path(&root, &to)?;
-    if b.exists() {
+    let r = Path::new(&root);
+    let _lock = repo_lock();
+    // On Windows "readme.md" and "README.md" are the same file: changing only the case is fine.
+    let case_only = from != to && from.to_lowercase() == to.to_lowercase();
+    if b.exists() && !case_only {
         return Err("Am Ziel existiert bereits eine Datei.".into());
     }
     if let Some(parent) = b.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
+    let msg = format!("Umbenannt {from} -> {to}");
+    let tracked = run_git(r, &["ls-files", "--error-unmatch", "--", &from])?.ok;
     fs::rename(&a, &b).map_err(|e| e.to_string())?;
-    commit_paths(
-        Path::new(&root),
-        &format!("Umbenannt {from} -> {to}"),
-        &[&from, &to],
-    )?;
+    if !tracked {
+        // Git does not know the old name (file added outside PellPad): only the new one counts.
+        commit_paths(r, &msg, &[&to])?;
+    } else if case_only {
+        // The index ignores case on Windows, so replace the entry explicitly.
+        git(r, &["rm", "-q", "--cached", "--", &from])?;
+        git(r, &["add", "--", &to])?;
+        git(r, &["commit", "-q", "-m", &msg])?;
+    } else {
+        commit_paths(r, &msg, &[&from, &to])?;
+    }
     Ok(())
 }
 
@@ -501,6 +549,7 @@ async fn rename_file(root: String, from: String, to: String) -> Result<(), Strin
 async fn delete_file(root: String, rel: String) -> Result<(), String> {
     require_md(&rel)?;
     let p = safe_path(&root, &rel)?;
+    let _lock = repo_lock();
     fs::remove_file(&p).map_err(|e| e.to_string())?;
     // Untracked files have nothing to commit; tracked ones stay in history.
     let _ = commit_paths(Path::new(&root), &format!("Gelöscht {rel}"), &[&rel]);
@@ -529,6 +578,7 @@ async fn save_asset(root: String, md_rel: String, name: String, data: Vec<u8>) -
     };
     let full = safe_path(&root, &rel_in_md.1)?;
     fs::create_dir_all(full.parent().unwrap()).map_err(|e| e.to_string())?;
+    let _lock = repo_lock();
     fs::write(&full, &data).map_err(|e| e.to_string())?;
     commit_paths(Path::new(&root), &format!("Bild {}", rel_in_md.1), &[&rel_in_md.1])?;
     Ok(rel_in_md.0)
@@ -731,6 +781,12 @@ fn do_sync(root: &Path, strategy: Option<&str>) -> Result<SyncResult, String> {
 
     let mut pulled = false;
     if st.upstream.is_some() {
+        // The slow network part first, without the lock: saving stays possible meanwhile.
+        let f = run_git(root, &["fetch", "--quiet"])?;
+        if !f.ok {
+            return mk(classify(&f.stderr), f.stderr.trim().to_string(), vec![], false);
+        }
+        let _lock = repo_lock();
         let before = git(root, &["rev-parse", "HEAD"]).unwrap_or_default();
         let mut args = vec!["pull", "--rebase", "--autostash", "--no-edit"];
         // During a rebase "theirs" is the local commit being replayed.
@@ -900,6 +956,7 @@ async fn switch_branch(root: String, name: String, create: bool, from: Option<St
         return Err("Ungültiger Branch-Name. Erlaubt sind Buchstaben, Zahlen, / - _ .".into());
     }
     let r = Path::new(&root);
+    let _lock = repo_lock();
     if create {
         let mut args = vec!["switch", "-c", name.as_str()];
         if let Some(f) = from.as_deref() {
@@ -1415,6 +1472,7 @@ async fn broken_links(root: String) -> Result<Vec<LinkFix>, String> {
 #[tauri::command]
 async fn fix_links(root: String, fixes: Vec<LinkFix>) -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _lock = repo_lock();
         let mut by_file: std::collections::BTreeMap<String, Vec<LinkFix>> = Default::default();
         for f in fixes { by_file.entry(f.file.clone()).or_default().push(f); }
         let mut changed = vec![];
@@ -1516,6 +1574,19 @@ struct PendingUpdate(std::sync::Mutex<Option<tauri_plugin_updater::Update>>);
 
 #[tauri::command]
 fn app_version(app: tauri::AppHandle) -> String { app.package_info().version.to_string() }
+
+/// Versions for the "Über PellPad" page and for bug reports.
+#[tauri::command]
+async fn app_info(app: tauri::AppHandle) -> serde_json::Value {
+    let git = run_git(&std::env::temp_dir(), &["--version"]).ok()
+        .map(|o| o.stdout.trim().replace("git version ", ""))
+        .unwrap_or_default();
+    serde_json::json!({
+        "version": app.package_info().version.to_string(),
+        "git": git,
+        "webview": tauri::webview_version().unwrap_or_default(),
+    })
+}
 
 /// The changelog compiled into the app, so "Was ist neu" works offline.
 #[tauri::command]
@@ -1620,6 +1691,7 @@ fn main() {
             install_update,
             watch_repo,
             changelog,
+            app_info,
             log_message,
             log_file,
             broken_links,
@@ -1649,7 +1721,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::redact;
+    use super::*;
 
     #[test]
     fn redact_hides_url_credentials() {
@@ -1663,5 +1735,41 @@ mod tests {
         let log = include_str!("../../CHANGELOG.md");
         let head = format!("## [{}]", env!("CARGO_PKG_VERSION"));
         assert!(log.contains(&head), "CHANGELOG.md fehlt der Abschnitt {head}");
+    }
+
+    #[test]
+    fn decodes_old_windows_text() {
+        assert_eq!(decode_text(b"Gr\xfc\xdfe \x84a\x93 \x80".to_vec()).unwrap(), "Grüße „a“ €");
+        assert_eq!(decode_text("Grüße".as_bytes().to_vec()).unwrap(), "Grüße");
+        assert!(decode_text(vec![0xFF, 0xFE, b'a', 0]).is_err());
+    }
+
+    #[test]
+    fn classifies_git_errors() {
+        assert_eq!(classify("fatal: unable to access 'https://x/': Could not resolve host: x"), "offline");
+        assert_eq!(classify("fatal: unable to access 'https://x/': The requested URL returned error: 403"), "auth");
+        assert_eq!(classify("git@x: Permission denied (publickey).\nfatal: Could not read from remote repository."), "auth");
+        assert_eq!(classify("fatal: unable to access 'https://x/': SSL certificate problem"), "error");
+        assert_eq!(classify("remote: Repository not found."), "error");
+    }
+
+    #[test]
+    fn renames_case_only_and_untracked() {
+        let dir = std::env::temp_dir().join(format!("pellpad-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for a in [vec!["init", "-q"], vec!["config", "user.name", "T"], vec!["config", "user.email", "t@example.com"]] {
+            git(&dir, &a).unwrap();
+        }
+        let root = dir.to_string_lossy().to_string();
+        let run = |f: &str, t: &str| tauri::async_runtime::block_on(rename_file(root.clone(), f.into(), t.into()));
+        fs::write(dir.join("readme.md"), "a").unwrap();
+        commit_paths(&dir, "a", &["readme.md"]).unwrap();
+        run("readme.md", "README.md").unwrap();
+        assert_eq!(git(&dir, &["ls-tree", "--name-only", "HEAD"]).unwrap().trim(), "README.md");
+        fs::write(dir.join("neu.md"), "b").unwrap();
+        run("neu.md", "alt.md").unwrap();
+        assert_eq!(git(&dir, &["ls-tree", "--name-only", "HEAD"]).unwrap().trim(), "README.md\nalt.md");
+        assert_eq!(git(&dir, &["status", "--porcelain"]).unwrap(), "");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

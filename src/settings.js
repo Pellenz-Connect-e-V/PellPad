@@ -30,12 +30,16 @@ function applyAccent(dark = document.body.classList.contains('dark')) {
   st.setProperty('--accent-text', luminance(c) > 0.4 ? '#0b0b0c' : '#fafafa');
 }
 
+const REPO_URL = 'https://github.com/Pellenz-Connect-e-V/PellPad';
+const COPYRIGHT = '© 2026 Pellenz Connect e.V.';
+
 const SETTING_TABS = [
   ['look', 'Darstellung', 'sun'],
   ['editor', 'Editor', 'pencil-simple'],
   ['sync', 'Synchronisation', 'arrows-clockwise'],
   ['keys', 'Tastenkürzel', 'command'],
   ['updates', 'Updates', 'cloud-arrow-down'],
+  ['about', 'Über PellPad', 'info'],
 ];
 
 async function openSettings(tab = 'look') {
@@ -86,13 +90,23 @@ async function openSettings(tab = 'look') {
     keys: `<h4>Tastenkürzel</h4><div class="help keys-now">Änderungen gelten sofort.</div><div id="set-keys-root">${shortcutsBody()}</div>`,
     updates: `
       <h4>Updates</h4>
-      <div class="help">PellPad ist ein Programm von Pellenz Connect e.V.</div>
       <div class="upd-card">
         <div><b>PellPad ${esc(UPD.current || '')}</b><small id="set-upd-msg">Updates sind signiert. PellPad installiert nur, was mit dem PellPad-Schlüssel unterschrieben ist.</small></div>
         <button type="button" id="set-upd">${icon('arrows-clockwise')}Nach Updates suchen</button>
       </div>
       <div class="help"><a href="#" id="set-log">Alle Änderungen ansehen</a> · <a href="#" id="set-logfile">Logdatei zeigen</a></div>
       <div class="checks">${check('autoUpdate', s.autoUpdate !== false, 'Beim Start nach Updates suchen', 'Höchstens einmal am Tag. Installiert wird erst nach deiner Bestätigung.')}</div>`,
+    about: `
+      <div class="about-head"><img src="logo.svg" alt="" width="44" height="44"><div><h4>PellPad</h4><span id="about-ver">Version ${esc(UPD.current || '')}</span></div></div>
+      <p>Markdown-Editor für Git-Repositories. Ein Programm von Pellenz Connect e.V.</p>
+      <p>${COPYRIGHT}<br>Freie Software unter der <a href="#" data-url="${REPO_URL}/blob/main/LICENSE">MIT-Lizenz</a>, ohne Gewährleistung.</p>
+      <dl class="about-info"><dt>Git</dt><dd id="about-git">-</dd><dt>WebView2</dt><dd id="about-wv">-</dd></dl>
+      <div class="about-links">
+        <button type="button" id="about-copy">${icon('article')}Versionsinfo kopieren</button>
+        <a href="#" data-url="${REPO_URL}">Quellcode auf GitHub</a>
+        <a href="#" data-url="${REPO_URL}/issues">Fehler melden</a>
+      </div>
+      <div class="help">Enthält Tauri (MIT/Apache-2.0), Vditor (MIT), CodeMirror (MIT), Phosphor Icons (MIT) und die Schrift Geist (OFL). Git für Windows (GPL-2.0) wird als eigenständiges Programm mitgeliefert.</div>`,
   };
 
   const body = `<div class="set">
@@ -124,6 +138,16 @@ async function openSettings(tab = 'look') {
       col.oninput = () => { form.querySelector('[name=accent][value=custom]').checked = true; preview(); };
       $('#set-gm').onclick = (e) => { e.preventDefault(); goGit = true; form.requestSubmit(); };
       $('#set-logfile').onclick = (e) => { e.preventDefault(); openLogFolder(); };
+      form.querySelectorAll('[data-url]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); T.opener.openUrl(a.dataset.url); }; });
+      let about = `PellPad ${UPD.current || ''}`;
+      invoke('app_info').then((i) => {
+        about = `PellPad ${i.version}\nGit ${i.git || 'nicht gefunden'}\nWebView2 ${i.webview}`;
+        if (!$('#about-git')) return; // dialog closed meanwhile
+        $('#about-ver').textContent = `Version ${i.version}`;
+        $('#about-git').textContent = i.git || 'nicht gefunden';
+        $('#about-wv').textContent = i.webview;
+      }).catch(() => {});
+      $('#about-copy').onclick = () => navigator.clipboard.writeText(about).then(() => toast('Versionsinfo kopiert'));
       $('#set-log').onclick = (e) => { e.preventDefault(); goLog = true; form.requestSubmit(); };
       $('#set-upd').onclick = async () => {
         const b = $('#set-upd'); const m = $('#set-upd-msg');

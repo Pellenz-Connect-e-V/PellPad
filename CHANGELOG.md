@@ -2,6 +2,22 @@
 
 Alle Änderungen an PellPad, die neueste Version zuerst. Der Abschnitt einer Version erscheint im Update-Dialog und nach dem Update unter „Was ist neu“.
 
+## [0.1.5] - 2026-12-21
+
+### Neu
+
+- Über PellPad: Version, Copyright, Lizenz und „Versionsinfo kopieren“ für Fehlermeldungen, in den Einstellungen und in der Befehlspalette.
+
+### Behoben
+
+- Textdateien in alter Windows-Kodierung verlieren beim Bearbeiten keine Umlaute mehr. Beim Speichern werden sie zu UTF-8.
+- „Diese Version übernehmen“ im Verlauf funktioniert jetzt auch bei YAML-, Konfigurations- und Textdateien.
+- Speichern während eines laufenden Abgleichs kommt dem Abgleich nicht mehr in die Quere.
+- Abgelehnte Anmeldungen und Zertifikatsprobleme werden nicht mehr als „Offline“ angezeigt.
+- Umbenennen klappt auch, wenn sich nur Groß- und Kleinschreibung ändert oder die Datei Git noch nicht bekannt ist.
+- Der Hinweis auf kaputte Links ersetzt keinen offenen Dialog mehr und fragt nach „Nicht jetzt“ nicht ständig erneut.
+- PellPad blockiert beim Lesen des Status keine anderen Git-Programme mehr.
+
 ## [0.1.4] - 2026-12-21
 
 ### Neu

@@ -669,3 +669,15 @@ body.dark .swatches span { background: var(--sw-d); }
 .upd-notes code { font: 12px var(--mono); background: var(--side); border-radius: 4px; padding: 0 4px; }
 .upd-notes.log-all { max-height: 56vh; }
 .upd-notes .log-ver + .log-ver { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+
+/* About */
+#modal-body a { color: var(--accent); }
+.about-head { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
+#modal-body .about-head h4 { margin: 0 0 2px; font-size: 16px; }
+.about-head span { color: var(--text-2); font-size: 13px; user-select: text; }
+.about-info { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 12px 0 16px; font-size: 13px; user-select: text; }
+.about-info dt { color: var(--muted); }
+.about-info dd { margin: 0; font-family: var(--mono); font-size: 12px; }
+.about-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 16px; font-size: 13px; }
+.welcome-foot { margin: auto 0 0; color: var(--muted); font-size: 12px; }
+#history-preview.raw { white-space: pre-wrap; font: 12.5px/1.55 var(--mono); }

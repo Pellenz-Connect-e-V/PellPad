@@ -3,7 +3,7 @@
    compiled into PellPad, so only updates signed with the PellPad key get installed. */
 
 const UPD = { current: '', info: null, error: '', busy: false };
-invoke('app_version').then((v) => { UPD.current = v; }).catch(() => {});
+invoke('app_version').then((v) => { UPD.current = v; $('#welcome-ver').textContent = `PellPad ${v}, `; }).catch(() => {});
 
 /** Returns the update info, null when up to date, undefined on error (UPD.error). */
 async function checkForUpdate(quiet = true) {
