@@ -2,7 +2,7 @@
 
 Alle Änderungen an PellPad, die neueste Version zuerst. Der Abschnitt einer Version erscheint im Update-Dialog und nach dem Update unter „Was ist neu“.
 
-## [0.1.4] - 2026-12-20
+## [0.1.4] - 2026-12-21
 
 ### Neu
 
