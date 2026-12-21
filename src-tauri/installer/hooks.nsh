@@ -4,6 +4,32 @@
 ; The PortableGit file is fetched and SHA-256 checked by scripts\fetch-git.ps1 before the build and
 ; ships as a Tauri resource (tauri.conf.json), so it lands in $INSTDIR\git-setup and is removed here.
 
+; Open .md files with a double click. PellPad is always offered under "Open with"; it becomes the
+; default only if no other program is registered for the type, so existing choices stay.
+!macro PELLPAD_REGISTER_EXT EXT
+  WriteRegStr HKCU "Software\Classes\${EXT}\OpenWithProgids" "PellPad.Markdown" ""
+  ReadRegStr $0 HKCR "${EXT}" ""
+  ${If} $0 == ""
+    WriteRegStr HKCU "Software\Classes\${EXT}" "" "PellPad.Markdown"
+  ${EndIf}
+!macroend
+!macro PELLPAD_REGISTER_MD
+  WriteRegStr HKCU "Software\Classes\PellPad.Markdown" "" "Markdown-Datei"
+  WriteRegStr HKCU "Software\Classes\PellPad.Markdown\DefaultIcon" "" "$INSTDIR\pellpad.exe,0"
+  WriteRegStr HKCU "Software\Classes\PellPad.Markdown\shell\open" "FriendlyAppName" "PellPad"
+  WriteRegStr HKCU "Software\Classes\PellPad.Markdown\shell\open\command" "" '"$INSTDIR\pellpad.exe" "%1"'
+  !insertmacro PELLPAD_REGISTER_EXT ".md"
+  !insertmacro PELLPAD_REGISTER_EXT ".markdown"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+!macroend
+!macro PELLPAD_UNREGISTER_EXT EXT
+  DeleteRegValue HKCU "Software\Classes\${EXT}\OpenWithProgids" "PellPad.Markdown"
+  ReadRegStr $0 HKCU "Software\Classes\${EXT}" ""
+  ${If} $0 == "PellPad.Markdown"
+    DeleteRegValue HKCU "Software\Classes\${EXT}" ""
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   nsExec::ExecToStack 'cmd /c git --version'
   Pop $0
@@ -20,9 +46,14 @@
   ${EndIf}
   Delete "$INSTDIR\git-setup\PortableGit-64-bit.7z.exe"
   RMDir "$INSTDIR\git-setup"
+  !insertmacro PELLPAD_REGISTER_MD
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
   ; Only the Git copy PellPad brought along; settings stay unless the user ticks "delete app data".
   RMDir /r "$LOCALAPPDATA\PellPad\git"
+  !insertmacro PELLPAD_UNREGISTER_EXT ".md"
+  !insertmacro PELLPAD_UNREGISTER_EXT ".markdown"
+  DeleteRegKey HKCU "Software\Classes\PellPad.Markdown"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend

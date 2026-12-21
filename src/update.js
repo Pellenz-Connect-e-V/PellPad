@@ -110,7 +110,7 @@ async function showUpdate() {
 }
 
 async function installUpdate() {
-  if (state.dirty) await saveCurrent({ quiet: true }).catch(() => {});
+  if (!(await saveAll())) return; // the installer closes PellPad: never lose text
   UPD.busy = true;
   const pill = $('#sb-update'); const label = $('#sb-update-label');
   pill.hidden = false; pill.disabled = true; label.textContent = 'Lade Update ...';

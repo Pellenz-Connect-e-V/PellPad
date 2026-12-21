@@ -18,6 +18,15 @@ const COMMANDS = [
   { id: 'save-msg', g: 'Datei', label: 'Speichern mit eigener Nachricht', keys: { ctrl: 1, shift: 1, k: 's' }, show: 'Strg+Shift+S', when: needFile, run: () => saveCurrent({ ask: !state.settings.askCommitMessage }) },
   { id: 'quick-open', g: 'Datei', label: 'Datei öffnen', keys: { ctrl: 1, k: 'p' }, show: 'Strg+P', when: needRepo, run: () => openPalette('') },
   { id: 'prev-file', g: 'Datei', label: 'Zur vorherigen Datei', keys: { ctrl: 1, c: 'Tab' }, show: 'Strg+Tab', when: () => !!state.prevFile, run: () => openFile(state.prevFile) },
+  { id: 'next-tab', g: 'Datei', label: 'Nächster Tab', keys: { ctrl: 1, c: 'PageDown' }, show: 'Strg+Bild↓', when: () => state.tabs.length > 1, run: () => stepTab(1) },
+  { id: 'prev-tab', g: 'Datei', label: 'Vorheriger Tab', keys: { ctrl: 1, c: 'PageUp' }, show: 'Strg+Bild↑', when: () => state.tabs.length > 1, run: () => stepTab(-1) },
+  { id: 'close-tab', g: 'Datei', label: 'Tab schließen', keys: { ctrl: 1, k: 'w' }, show: 'Strg+W', when: needFile, run: () => closeTab(state.current) },
+  { id: 'save-all', g: 'Datei', label: 'Alle offenen Dateien speichern', when: () => dirtyFiles().length > 0, run: () => saveAll().then((ok) => ok && toast('Alles gespeichert')) },
+  { id: 'find', g: 'Datei', label: 'In der Datei suchen', keys: { ctrl: 1, k: 'f' }, show: 'Strg+F', when: needFile, run: () => openFind(false) },
+  { id: 'replace', g: 'Datei', label: 'Suchen und ersetzen', keys: { ctrl: 1, k: 'h' }, show: 'Strg+H', when: needFile, run: () => openFind(true) },
+  { id: 'find-next', g: 'Datei', label: 'Nächster Treffer', keys: { c: 'F3' }, show: 'F3', when: needFile, run: () => stepFind(1) },
+  { id: 'find-prev', g: 'Datei', label: 'Vorheriger Treffer', keys: { shift: 1, c: 'F3' }, show: 'Shift+F3', when: needFile, run: () => stepFind(-1) },
+  { id: 'print', g: 'Datei', label: 'Drucken oder als PDF speichern', keys: { ctrl: 1, alt: 1, k: 'd' }, show: 'Strg+Alt+D', when: needFile, run: () => printFile() },
   { id: 'new', g: 'Datei', label: 'Neue Datei', keys: { ctrl: 1, k: 'n' }, show: 'Strg+N', when: needRepo, run: () => newFile() },
   { id: 'check-links', g: 'Datei', label: 'Links prüfen und reparieren', when: needRepo, run: () => checkLinks({ quiet: false }) },
   { id: 'new-folder', g: 'Datei', label: 'Neuer Ordner', keys: { ctrl: 1, shift: 1, k: 'n' }, show: 'Strg+Shift+N', when: needRepo, run: () => newFolder() },
@@ -107,7 +116,8 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     hideMenu();
     if (!$('#modal-backdrop').hidden) return;
-    if (!$('#prs').hidden) { closePrPanel(); e.preventDefault(); }
+    if (FIND.open && !e.target.closest?.('#history, #prs, #xref')) { closeFind(); e.preventDefault(); }
+    else if (!$('#prs').hidden) { closePrPanel(); e.preventDefault(); }
     else if (!$('#history').hidden) { closeHistory(); e.preventDefault(); }
     else if (!$('#xref').hidden) { toggleXref(false); e.preventDefault(); }
     return;
@@ -227,10 +237,10 @@ $('#palette').addEventListener('mousedown', (e) => { if (e.target.id === 'palett
 
 async function createAndOpen(rel) {
   rel = normPath(rel.replace(/\\/g, '/'));
-  if (!(await guardDirty('anlegen'))) return;
+  if (!(await ensureProposalBranch())) return;
   try {
     await invoke('create_file', { root: state.root, rel, content: null });
-    await refreshFiles(); await openFile(rel, { skipGuard: true }); scheduleSync();
+    await refreshFiles(); await openFile(rel); scheduleSync();
   } catch (e) { toast(errText(e), 'error'); }
 }
 
@@ -245,7 +255,7 @@ function notePath(pattern, d = new Date()) {
 const quickNoteCfg = () => ({ folder: 'notizen', pattern: 'YYYY-MM-DD HHmm', ...(repoCfg().quickNote || {}) });
 
 async function quickNote() {
-  if (!(await guardDirty('anlegen'))) return;
+  if (!(await ensureProposalBranch())) return;
   const { folder, pattern } = quickNoteCfg();
   const d = new Date();
   const name = notePath(pattern, d).replace(/[\\:*?"<>|]/g, '-');
@@ -256,7 +266,7 @@ async function quickNote() {
   try {
     await invoke('create_file', { root: state.root, rel, content: `# Notiz ${title}\n\n` });
     await refreshFiles();
-    await openFile(rel, { skipGuard: true });
+    await openFile(rel);
     // caret into an empty paragraph below the title (\u2063 = caret marker, see app.js)
     vditor.setValue(state.diskText.replace(/\n*$/, '\n\n\u2063'), true);
     state.baseline = editorValue(); state.dirty = false;

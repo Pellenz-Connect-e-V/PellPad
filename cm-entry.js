@@ -1,7 +1,7 @@
 // Bundled by build-cm.mjs into src/lib/cm.js (window.CM). Code editor for Ansible files.
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection,
   Decoration, MatchDecorator, ViewPlugin, hoverTooltip } from '@codemirror/view';
-import { EditorState, Compartment } from '@codemirror/state';
+import { EditorState, Compartment, StateEffect, StateField } from '@codemirror/state';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap, snippetCompletion, startCompletion } from '@codemirror/autocomplete';
@@ -45,6 +45,20 @@ function yamlLint(view) {
   return out;
 }
 
+// Matches of PellPad's own search bar (src/find.js): [{ a, b }], index of the current one.
+const setHits = StateEffect.define();
+const hitField = StateField.define({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    deco = deco.map(tr.changes);
+    for (const e of tr.effects) if (e.is(setHits)) {
+      deco = Decoration.set(e.value.hits.map((h, i) => Decoration.mark({ class: i === e.value.cur ? 'hit-cur' : 'hit-all' }).range(h.a, h.b)));
+    }
+    return deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
 function langFor(kind) {
   if (kind === 'yaml') return [yaml(), jinjaPlugin, linter(yamlLint, { delay: 400 }), lintGutter()];
   if (kind === 'jinja') return [StreamLanguage.define(jinja2)];
@@ -72,9 +86,9 @@ function create(parent, opts) {
         indentUnit.of('  '), EditorState.tabSize.of(2),
         syntaxHighlighting(style),
         autocompletion({ override: opts.complete ? [opts.complete] : [], icons: false, activateOnTyping: true }),
-        keymap.of([...closeBracketsKeymap, ...completionKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
+        keymap.of([...closeBracketsKeymap, ...completionKeymap, ...defaultKeymap, ...searchKeymap.filter((k) => !['Mod-f', 'F3', 'Mod-g', 'Escape'].includes(k.key)), ...historyKeymap, ...foldKeymap, indentWithTab]),
         lang.of(langFor(kind)),
-        ro.of([]),
+        ro.of([]), hitField,
         EditorView.lineWrapping,
         EditorView.updateListener.of((u) => { if (u.docChanged && opts.onChange) opts.onChange(); }),
         EditorView.domEventHandlers({
@@ -112,6 +126,11 @@ function create(parent, opts) {
       view.dispatch({ selection: { anchor: line.from, head: line.to }, scrollIntoView: true });
       view.focus();
     },
+    showHits(hits, cur) {
+      const h = hits[cur];
+      view.dispatch({ effects: [setHits.of({ hits, cur }), ...(h ? [EditorView.scrollIntoView(h.a, { y: 'center' })] : [])] });
+    },
+    replace: (hits, text) => view.dispatch({ changes: hits.map((h) => ({ from: h.a, to: h.b, insert: text })) }),
     startCompletion: () => startCompletion(view),
   };
 }

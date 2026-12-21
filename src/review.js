@@ -167,11 +167,12 @@ async function switchTo(name) {
 async function afterBranchChange() {
   await refreshBranches();
   await refreshFiles();
+  await refreshTabs();
   if (state.current) {
-    if (state.files.includes(state.current)) {
+    if (!(await fileGone(state.current))) {
       const text = await invoke('read_file', { root: state.root, rel: state.current }).catch(() => null);
       if (text !== null) loadIntoEditor(text);
-    } else { state.current = null; showEditor(false); renderTitle(); }
+    } else await closeTab(state.current, { force: true });
   }
   state.branchPr = null;
   renderBranchUi();
@@ -194,7 +195,7 @@ async function newProposal() {
 async function submitProposal() {
   const f = state.forge; const b = state.branches;
   if (!f.loggedIn) { toast('Bitte zuerst beim Server anmelden (Repo-Einstellungen).', 'error'); return openRepoSettings(); }
-  if (state.dirty && !(await saveCurrent({ quiet: true }))) return;
+  if (!(await saveAll())) return;
   await doSync({ reason: 'auto' });
   if (state.sync.state !== 'ok') { toast('Der Branch konnte nicht hochgeladen werden. Ohne Push kein Vorschlag.', 'error'); return; }
   const title0 = b.current.replace(/^vorschlag\/[^-]+-/, '').replace(/[-_]/g, ' ').trim();

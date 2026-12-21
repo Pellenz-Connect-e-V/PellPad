@@ -6,10 +6,20 @@ Alle Änderungen an PellPad, die neueste Version zuerst. Der Abschnitt einer Ver
 
 ### Neu
 
+- Tabs: Mehrere Dateien sind gleichzeitig offen. Ungespeicherter Text bleibt beim Wechseln erhalten, ein Punkt am Tab zeigt ihn an. Beim nächsten Start sind die Tabs wieder da. Strg+W schließt, Strg+Bild↑ und Strg+Bild↓ wechseln.
+- Suchen und Ersetzen in der offenen Datei mit Strg+F und Strg+H, einzeln oder alles auf einmal.
+- Ordner lassen sich im Rechtsklick-Menü umbenennen, verschieben und löschen, mit allen Dateien und Bildern darin.
+- Dateien und Ordner im Baum mit der Maus verschieben, mit „Rückgängig“.
+- Drucken oder als PDF speichern mit Strg+Alt+D, immer in heller Darstellung.
+- Markdown-Dateien aus dem Explorer mit PellPad öffnen. Ist schon ein anderes Programm zugeordnet, bleibt es dabei, PellPad steht dann unter „Öffnen mit“.
+- PellPad läuft nur noch einmal. Ein zweiter Start holt das offene Fenster nach vorn.
+- Bilder lassen sich aus dem Explorer in den Editor ziehen.
 - Über PellPad: Version, Copyright, Lizenz und „Versionsinfo kopieren“ für Fehlermeldungen, in den Einstellungen und in der Befehlspalette.
 
 ### Behoben
 
+- Gleichzeitige Abrufe vom Server führen nicht mehr zu einem Sync-Fehler.
+- Ein Klick auf einen Suchtreffer in der gerade offenen Datei verwirft keine ungespeicherten Änderungen mehr.
 - Textdateien in alter Windows-Kodierung verlieren beim Bearbeiten keine Umlaute mehr. Beim Speichern werden sie zu UTF-8.
 - „Diese Version übernehmen“ im Verlauf funktioniert jetzt auch bei YAML-, Konfigurations- und Textdateien.
 - Speichern während eines laufenden Abgleichs kommt dem Abgleich nicht mehr in die Quere.

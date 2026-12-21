@@ -33,6 +33,8 @@ PellPad ist ein Projekt von **Pellenz Connect e.V.** und als Open Source unter d
 - **Zusammenarbeit:** Änderungen anderer werden automatisch geholt. Wer nicht direkt schreiben darf, arbeitet auf einem eigenen Branch und stellt einen Pull Request. Das klappt mit GitHub, GitHub Enterprise, GitLab, Gitea und Forgejo.
 - **Verlauf:** Jede Datei hat ihre Versionen. Ältere Stände ansehen und mit einem Klick zurückholen.
 - **Ansible:** Ansible-Repos bekommen Syntax-Hervorhebung, Querverweise zwischen Gruppen, Hosts, Rollen und Variablen, Strg+Klick zur Definition und Vorschläge für Tasks.
+- **Tabs, Suchen und Ersetzen, PDF:** Mehrere Dateien gleichzeitig offen, Strg+H ersetzt in der Datei, Strg+Alt+D druckt oder speichert als PDF.
+- **Ordnung im Baum:** Dateien und Ordner mit der Maus verschieben, umbenennen und löschen.
 - **Befehlspalette und Tastenkürzel:** Strg+P öffnet Dateien, Strg+Shift+P alle Befehle. Jedes Kürzel lässt sich in den Einstellungen ändern.
 - **Hell, dunkel, eigene Farbe:** Das Design folgt Windows oder wird fest eingestellt, die Akzentfarbe ist frei wählbar.
 - **Git ist dabei:** Der Installer richtet Git mit ein, falls es noch fehlt. Administratorrechte sind nicht nötig.

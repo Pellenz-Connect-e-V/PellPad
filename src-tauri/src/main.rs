@@ -278,6 +278,14 @@ async fn create_sample(app: tauri::AppHandle, files: Vec<(String, Vec<u8>)>) -> 
 /// that saving during a sync never lands in the middle of a rebase.
 static REPO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Held while Git talks to the server. Two fetches at once both write FETCH_HEAD, and the pull
+/// then fails with "Cannot rebase onto multiple branches". Always taken before REPO_LOCK.
+static NET_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn net_lock() -> std::sync::MutexGuard<'static, ()> {
+    NET_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn repo_lock() -> std::sync::MutexGuard<'static, ()> {
     REPO_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -556,6 +564,142 @@ async fn delete_file(root: String, rel: String) -> Result<(), String> {
     Ok(())
 }
 
+/// True if the folder is, or contains, a Git repository of its own (submodule, nested clone).
+fn has_nested_repo(dir: &Path) -> bool {
+    if dir.join(".git").exists() {
+        return true;
+    }
+    fs::read_dir(dir).map(|it| {
+        it.flatten().any(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false) && has_nested_repo(&e.path()))
+    }).unwrap_or(false)
+}
+
+fn folder_path(root: &str, rel: &str) -> Result<PathBuf, String> {
+    let p = safe_path(root, rel)?;
+    if !p.is_dir() {
+        return Err("Der Ordner existiert nicht.".into());
+    }
+    if has_nested_repo(&p) {
+        return Err("In diesem Ordner liegt ein eigenes Git-Repository. PellPad verschiebt und löscht ihn deshalb nicht.".into());
+    }
+    Ok(p)
+}
+
+fn is_tracked(root: &Path, rel: &str) -> Result<bool, String> {
+    Ok(!git(root, &["ls-files", "-z", "--", rel])?.is_empty())
+}
+
+#[tauri::command]
+async fn rename_folder(root: String, from: String, to: String) -> Result<(), String> {
+    let a = safe_path(&root, &from)?;
+    let b = safe_path(&root, &to)?;
+    let r = Path::new(&root);
+    let _lock = repo_lock();
+    folder_path(&root, &from)?;
+    if to.to_lowercase().starts_with(&format!("{}/", from.to_lowercase())) {
+        return Err("Ein Ordner kann nicht in sich selbst verschoben werden.".into());
+    }
+    let case_only = from != to && from.to_lowercase() == to.to_lowercase();
+    if b.exists() && !case_only {
+        return Err("Am Ziel gibt es schon einen Ordner oder eine Datei mit diesem Namen.".into());
+    }
+    if let Some(parent) = b.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    if !is_tracked(r, &from)? {
+        return fs::rename(&a, &b).map_err(|e| e.to_string());
+    }
+    let msg = format!("Ordner umbenannt {from} -> {to}");
+    // "git mv" moves everything on disk, but only files Git already knows end up in the commit.
+    if case_only {
+        // The commit below takes the whole index, so nothing else may be staged.
+        if has_staged(r, &["."])? {
+            return Err("In Git sind noch andere Änderungen vorgemerkt. Bitte zuerst committen.".into());
+        }
+        let tmp = format!("{from}.pellpad-tmp");
+        git(r, &["mv", "--", &from, &tmp])?;
+        if let Err(e) = git(r, &["mv", "--", &tmp, &to]) {
+            let _ = git(r, &["mv", "--", &tmp, &from]);
+            return Err(e);
+        }
+        git(r, &["commit", "-q", "-m", &msg])?;
+    } else {
+        git(r, &["mv", "--", &from, &to])?;
+        git(r, &["commit", "-q", "-m", &msg, "--", &from, &to])?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct FolderInfo {
+    files: usize,
+    /// Files whose current content is not in any commit (new, changed or ignored).
+    unsaved: usize,
+}
+
+#[tauri::command]
+async fn folder_info(root: String, rel: String) -> Result<FolderInfo, String> {
+    fn count(d: &Path) -> usize {
+        fs::read_dir(d).map(|it| it.flatten().map(|e| {
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) { count(&e.path()) } else { 1 }
+        }).sum()).unwrap_or(0)
+    }
+    let p = folder_path(&root, &rel)?;
+    let st = git(Path::new(&root), &["status", "--porcelain", "-z", "-uall", "--ignored", "--no-renames", "--", &rel])?;
+    let unsaved = st.split('\0').filter(|l| !l.is_empty())
+        .map(|l| match l.get(3..) {
+            Some(d) if d.ends_with('/') => count(&Path::new(&root).join(d)), // ignored folder
+            _ => 1,
+        }).sum();
+    Ok(FolderInfo { files: count(&p), unsaved })
+}
+
+#[tauri::command]
+async fn delete_folder(root: String, rel: String) -> Result<(), String> {
+    let r = Path::new(&root);
+    let _lock = repo_lock();
+    let p = folder_path(&root, &rel)?;
+    let tracked = is_tracked(r, &rel)?;
+    fs::remove_dir_all(&p).map_err(|e| format!("Der Ordner konnte nicht ganz gelöscht werden: {e}"))?;
+    if tracked {
+        commit_paths(r, &format!("Ordner gelöscht {rel}"), &[&rel])?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Files opened from outside: double click in the Explorer passes the path as an argument.
+// ---------------------------------------------------------------------------
+
+fn file_arg(args: &[String], cwd: &Path) -> Option<String> {
+    args.iter().skip(1).filter(|a| !a.starts_with('-')).map(|a| cwd.join(a))
+        .find(|p| p.is_file() && is_md(&p.to_string_lossy()))
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn startup_file() -> Option<String> {
+    static TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if TAKEN.swap(true, std::sync::atomic::Ordering::SeqCst) { return None; }
+    let args: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().to_string()).collect();
+    file_arg(&args, &std::env::current_dir().ok()?)
+}
+
+#[derive(Serialize)]
+struct Located { dir: String, root: Option<String>, rel: String }
+
+/// Which repository does a file belong to? `root` is None outside of any repository.
+#[tauri::command]
+async fn locate_file(path: String) -> Result<Located, String> {
+    let p = Path::new(&path);
+    let dir = p.parent().ok_or("Ungültiger Pfad")?;
+    let name = p.file_name().ok_or("Ungültiger Pfad")?.to_string_lossy().to_string();
+    let top = run_git(dir, &["rev-parse", "--show-toplevel"])?;
+    let prefix = run_git(dir, &["rev-parse", "--show-prefix"])?;
+    let root = if top.ok { Some(top.stdout.trim().replace('\\', "/")) } else { None };
+    Ok(Located { dir: dir.to_string_lossy().replace('\\', "/"), rel: format!("{}{}", prefix.stdout.trim_end_matches(['\r', '\n']), name), root })
+}
+
 #[tauri::command]
 async fn save_asset(root: String, md_rel: String, name: String, data: Vec<u8>) -> Result<String, String> {
     let md_dir = Path::new(&md_rel).parent().map(|p| p.to_path_buf()).unwrap_or_default();
@@ -761,6 +905,7 @@ fn classify(e: &str) -> &'static str {
 
 /// strategy: None = normal, Some("mine") = keep local on conflict, Some("theirs") = keep remote.
 fn do_sync(root: &Path, strategy: Option<&str>) -> Result<SyncResult, String> {
+    let _net = net_lock();
     let mk = |state: &str, message: String, conflicts: Vec<String>, pulled: bool| -> Result<SyncResult, String> {
         Ok(SyncResult {
             state: state.into(),
@@ -900,6 +1045,7 @@ async fn incoming(root: String) -> Result<Vec<Incoming>, String> {
 
 #[tauri::command]
 async fn fetch(root: String) -> Result<Status, String> {
+    let _net = net_lock();
     let r = Path::new(&root);
     let o = run_git(r, &["fetch", "--quiet"])?;
     if !o.ok && is_network_error(&o.stderr) {
@@ -1645,7 +1791,22 @@ fn main() {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "Git nicht gefunden".into())
     ));
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // One PellPad at a time: a second start (double click on a file) hands over to the running one.
+    // Must be the first plugin. Debug builds skip it, so the test app runs next to the real one.
+    if !cfg!(debug_assertions) || std::env::var_os("PELLPAD_SINGLE").is_some() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            use tauri::{Emitter, Manager};
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+            if let Some(f) = file_arg(&args, Path::new(&cwd)) {
+                let _ = app.emit("open-file", f);
+            }
+        }));
+    }
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1670,6 +1831,11 @@ fn main() {
             rename_file,
             delete_file,
             save_asset,
+            rename_folder,
+            folder_info,
+            delete_folder,
+            startup_file,
+            locate_file,
             search,
             file_history,
             file_at,
@@ -1703,6 +1869,7 @@ fn main() {
                 .title("PellPad")
                 .inner_size(1240.0, 820.0)
                 .min_inner_size(640.0, 420.0)
+                .disable_drag_drop_handler() // the page handles drag and drop itself (file tree, images)
                 .on_navigation(|url| {
                     matches!(url.host_str(), Some("tauri.localhost") | Some("localhost"))
                         || url.scheme() == "tauri"
@@ -1771,5 +1938,98 @@ mod tests {
         assert_eq!(git(&dir, &["ls-tree", "--name-only", "HEAD"]).unwrap().trim(), "README.md\nalt.md");
         assert_eq!(git(&dir, &["status", "--porcelain"]).unwrap(), "");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn test_repo(name: &str) -> (PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("pellpad-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for a in [vec!["init", "-q"], vec!["config", "user.name", "T"], vec!["config", "user.email", "t@example.com"]] {
+            git(&dir, &a).unwrap();
+        }
+        let root = dir.to_string_lossy().to_string();
+        (dir, root)
+    }
+
+    #[test]
+    fn moves_and_deletes_folders() {
+        use tauri::async_runtime::block_on;
+        let (dir, root) = test_repo("folders");
+        let tree = || git(&dir, &["-c", "core.quotepath=off", "ls-tree", "-r", "--name-only", "HEAD"]).unwrap().replace('\n', " ");
+        fs::create_dir_all(dir.join("alt/bilder")).unwrap();
+        fs::write(dir.join("alt/a.md"), "a").unwrap();
+        fs::write(dir.join("alt/bilder/ü.png"), "b").unwrap();
+        fs::write(dir.join("rest.md"), "r").unwrap();
+        git(&dir, &["add", "-A"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "x"]).unwrap();
+        fs::write(dir.join("alt/lose.exe"), "u").unwrap();
+        fs::write(dir.join("rest.md"), "vorgemerkt").unwrap();
+        git(&dir, &["add", "rest.md"]).unwrap();
+        // Moved with everything in it; neither the unknown file nor other staged work is committed.
+        block_on(rename_folder(root.clone(), "alt".into(), "neu/ziel".into())).unwrap();
+        assert_eq!(tree().trim(), "neu/ziel/a.md neu/ziel/bilder/ü.png rest.md");
+        assert!(dir.join("neu/ziel/lose.exe").exists() && !dir.join("alt").exists());
+        assert_eq!(git(&dir, &["status", "--porcelain"]).unwrap(), "M  rest.md\n?? neu/ziel/lose.exe\n");
+        assert!(block_on(rename_folder(root.clone(), "neu".into(), "neu/ziel/x".into())).is_err());
+        assert!(block_on(rename_folder(root.clone(), "neu/ziel".into(), "NEU/Ziel".into())).is_err()); // staged work
+        git(&dir, &["commit", "-q", "-m", "r"]).unwrap();
+        block_on(rename_folder(root.clone(), "neu/ziel".into(), "neu/Ziel".into())).unwrap();
+        assert_eq!(tree().trim(), "neu/Ziel/a.md neu/Ziel/bilder/ü.png rest.md");
+        let i = block_on(folder_info(root.clone(), "neu".into())).unwrap();
+        assert_eq!((i.files, i.unsaved), (3, 1));
+        fs::create_dir_all(dir.join("neu/fremd/.git")).unwrap();
+        assert!(block_on(delete_folder(root.clone(), "neu".into())).is_err());
+        fs::remove_dir_all(dir.join("neu/fremd")).unwrap();
+        assert!(block_on(delete_folder(root.clone(), "../x".into())).is_err());
+        block_on(delete_folder(root.clone(), "neu".into())).unwrap();
+        assert_eq!(tree().trim(), "rest.md");
+        assert_eq!(git(&dir, &["status", "--porcelain"]).unwrap(), "");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finds_file_from_explorer() {
+        use tauri::async_runtime::block_on;
+        let (dir, _) = test_repo("open");
+        fs::create_dir_all(dir.join("Meine Notizen")).unwrap();
+        let f = dir.join("Meine Notizen/über uns.md");
+        fs::write(&f, "x").unwrap();
+        let args = vec!["pellpad.exe".to_string(), "Meine Notizen/über uns.md".into()];
+        let found = file_arg(&args, &dir).unwrap();
+        let l = block_on(locate_file(found)).unwrap();
+        assert!(l.root.is_some());
+        assert_eq!(l.rel, "Meine Notizen/über uns.md");
+        assert!(file_arg(&["pellpad.exe".into(), "fehlt.md".into()], &dir).is_none());
+        assert!(file_arg(&["pellpad.exe".into(), ".git/config".into()], &dir).is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn syncs_at_the_same_time() {
+        let (dir, _) = test_repo("sync");
+        let bare = std::env::temp_dir().join(format!("pellpad-sync-{}.git", std::process::id()));
+        let _ = fs::remove_dir_all(&bare);
+        let b = bare.to_string_lossy().to_string();
+        git(&dir, &["init", "-q", "--bare", &b]).unwrap();
+        fs::write(dir.join("a.md"), "0").unwrap();
+        commit_paths(&dir, "0", &["a.md"]).unwrap();
+        git(&dir, &["remote", "add", "origin", &b]).unwrap();
+        git(&dir, &["push", "-q", "-u", "origin", "HEAD"]).unwrap();
+        std::thread::scope(|t| {
+            for n in 0..4 {
+                let dir = &dir;
+                t.spawn(move || {
+                    let f = format!("n{n}.md");
+                    { let _l = repo_lock(); fs::write(dir.join(&f), "x").unwrap(); commit_paths(dir, &f, &[&f]).unwrap(); }
+                    let r = do_sync(dir, None).unwrap();
+                    assert_eq!(r.state, "ok", "{}", r.message);
+                    tauri::async_runtime::block_on(fetch(dir.to_string_lossy().to_string())).unwrap();
+                });
+            }
+        });
+        let st = read_status(&dir).unwrap();
+        assert_eq!(st.ahead, 0);
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&bare).unwrap();
     }
 }

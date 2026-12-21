@@ -54,13 +54,29 @@
         <p>Öffne eine Datei mit <kbd>Strg+P</kbd>, lege mit <kbd>Strg+N</kbd> eine neue an<br>oder schreib eine Schnellnotiz mit <kbd>Strg+Alt+N</kbd>.</p><p class="muted-keys">Alle Kürzel: <kbd>F1</kbd></p>
       </div>
       <div id="editor-col" hidden>
+        <div id="tabs" role="tablist" hidden></div>
+        <div id="find" role="search" hidden>
+          <div class="f-row">
+            <input id="find-q" type="text" placeholder="Suchen" aria-label="Suchen" spellcheck="false" autocomplete="off">
+            <span id="find-count" aria-live="polite"></span>
+            <button type="button" id="find-case" class="icon" title="Groß- und Kleinschreibung beachten" aria-pressed="false"><i data-icon="text-aa"></i></button>
+            <button type="button" id="find-prev" class="icon" title="Vorheriger Treffer (Shift+F3)"><i data-icon="arrow-up"></i></button>
+            <button type="button" id="find-next" class="icon" title="Nächster Treffer (F3)"><i data-icon="arrow-down"></i></button>
+            <button type="button" id="find-close" class="icon" title="Schließen (Esc)"><i data-icon="x"></i></button>
+          </div>
+          <div class="f-row" id="find-rep" hidden>
+            <input id="find-r" type="text" placeholder="Ersetzen durch" aria-label="Ersetzen durch" spellcheck="false" autocomplete="off">
+            <button type="button" id="find-one">Ersetzen</button>
+            <button type="button" id="find-all">Alle ersetzen</button>
+          </div>
+        </div>
         <div id="incoming" hidden>
           <i data-icon="cloud-arrow-down"></i>
           <p id="incoming-text"></p>
           <button id="incoming-load" class="primary">Laden</button>
           <button id="incoming-dismiss" class="icon" title="Ausblenden"><i data-icon="x"></i></button>
         </div>
-        <div id="editor-wrap"><div id="editor"></div><textarea id="plain" spellcheck="false" aria-label="Textdatei"></textarea><div id="code"></div></div>
+        <div id="editor-wrap"><div id="editor"></div><div id="plain-marks" aria-hidden="true" hidden></div><textarea id="plain" spellcheck="false" aria-label="Textdatei"></textarea><div id="code"></div></div>
       </div>
 
       <aside id="history" hidden>
@@ -132,6 +148,7 @@
     </div>
   </div>
   <div id="toasts"></div>
+  <div id="print"></div>
 
   <div id="modal-backdrop" hidden>
     <form id="modal" autocomplete="off">
@@ -149,6 +166,8 @@
   <script src="lib/cm.js"></script>
   <script src="forge.js"></script>
   <script src="app.js"></script>
+  <script src="tabs.js"></script>
+  <script src="find.js"></script>
   <script src="review.js"></script>
   <script src="git.js"></script>
   <script src="ansible.js"></script>

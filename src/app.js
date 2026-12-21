@@ -17,6 +17,7 @@ const DEFAULTS = {
   outline: false,
   recent: [],               // [{path, name}]
   lastFile: {},             // repo -> rel path
+  tabs: {},                 // repo -> open files
   sideWidth: 264,
 };
 
@@ -39,6 +40,7 @@ const state = {
   uncommitted: new Set(),
   openFolders: new Set(),
   current: null,            // rel path
+  tabs: [],                 // open files, see tabs.js
   baseline: '',             // editor value as of last load/save (normalized)
   diskText: '',             // exact text on disk at load time
   dirty: false,
@@ -157,11 +159,13 @@ async function promptText(title, label, value = '', help = '') {
 }
 
 /** Ask what to do with unsaved changes. Returns true if it is OK to continue. */
-async function guardDirty(action = 'fortfahren') {
-  if (!state.dirty) return true;
+async function guardDirty(action = 'fortfahren', only = null) {
+  const list = dirtyFiles().filter((f) => !only || only.includes(f));
+  if (!list.length) return true;
   const r = await modal({
     title: 'Ungespeicherte Änderungen',
-    body: `<p>${esc(basename(state.current))} hat Änderungen, die noch nicht committet sind.</p>`,
+    body: list.length === 1 ? `<p>${esc(basename(list[0]))} hat Änderungen, die noch nicht committet sind.</p>`
+      : `<p>${list.length} Dateien haben Änderungen, die noch nicht committet sind:</p><ul>${list.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>`,
     ok: 'Speichern & ' + action,
     cancel: 'Abbrechen',
     onOpen: (form) => {
@@ -177,8 +181,21 @@ async function guardDirty(action = 'fortfahren') {
   delete form.dataset.discard;
   $('#modal-discard')?.remove();
   if (!r) return false;
-  if (discard) { state.dirty = false; return true; }
-  return await saveCurrent();
+  if (discard) {
+    for (const f of list) {
+      if (f === state.current) loadIntoEditor(state.diskText);
+      else if (tabOf(f)) tabOf(f).buf = null;
+    }
+    renderTitle();
+    return true;
+  }
+  return saveAll();
+}
+
+/** Save every file with unsaved changes. */
+async function saveAll(files = dirtyFiles()) {
+  for (const f of files) if (!(await saveFile(f, { quiet: true }))) return false;
+  return true;
 }
 
 /* -------------------------------------------------------------- settings */
@@ -376,7 +393,7 @@ function onInput() {
   if (!state.plain && !state.code && handleSlashImage()) return;
   const dirty = editorValue() !== state.baseline;
   if (dirty !== state.dirty) { state.dirty = dirty; renderTitle(); }
-  updateWords();
+  updateWords(); findRefresh();
   clearTimeout(state.autoCommitTimer);
   if (dirty && state.settings.autoCommit > 0) {
     state.autoCommitTimer = setTimeout(() => saveCurrent({ quiet: true }), state.settings.autoCommit * 1000);
@@ -425,7 +442,7 @@ async function openRepo(path, { silent = false } = {}) {
     return;
   }
   state.root = root;
-  state.current = null; state.dirty = false; state.openFolders = new Set();
+  state.current = null; state.dirty = false; state.openFolders = new Set(); state.prevFile = null; state.recentFiles = [];
   state.settings.recent = [{ path: root, name: basename(root) }, ...state.settings.recent.filter((r) => r.path !== root)].slice(0, 12);
   state.settings.lastRepo = root;
   persist();
@@ -440,11 +457,12 @@ async function openRepo(path, { silent = false } = {}) {
   invoke('watch_repo', { root }).catch(() => {});
   if (state.ansible && typeof loadAnsibleModel === 'function') loadAnsibleModel();
 
+  state.tabs = (state.settings.tabs?.[root] || []).filter((f) => state.files.includes(f)).map((rel) => ({ rel }));
   const last = state.settings.lastFile[root];
-  if (last && state.files.includes(last)) await openFile(last, { skipGuard: true });
+  if (last && state.files.includes(last)) await openFile(last);
   else if (state.files.length) {
     const readme = state.files.find((f) => /^readme\.md$/i.test(f));
-    if (readme) await openFile(readme, { skipGuard: true });
+    if (readme) await openFile(readme);
   }
   renderTitle();
   startPeriodic();
@@ -504,7 +522,7 @@ function renderTree() {
     for (const d of dirs) {
       const open = state.openFolders.has(d.path) || (state.current && state.current.startsWith(d.path + '/'));
       if (open) state.openFolders.add(d.path);
-      html.push(`<div class="node folder${open ? ' open' : ''}" data-dir="${esc(d.path)}">${ICON_CARET}<span class="name">${esc(basename(d.path))}</span><button class="node-add" title="Neue Datei in ${esc(basename(d.path))}" tabindex="-1">${ICON_PLUS}</button></div>`);
+      html.push(`<div class="node folder${open ? ' open' : ''}" data-dir="${esc(d.path)}" draggable="true">${ICON_CARET}<span class="name">${esc(basename(d.path))}</span><button class="node-add" title="Neue Datei in ${esc(basename(d.path))}" tabindex="-1">${ICON_PLUS}</button></div>`);
       html.push(`<div class="children"${open ? '' : ' hidden'}>`);
       walk(d);
       html.push('</div>');
@@ -513,7 +531,7 @@ function renderTree() {
       const active = f === state.current ? ' active' : '';
       const badge = state.remoteChanged?.has(f) ? '<span class="badge remote" title="Auf dem Server von jemand anderem geändert">neu</span>'
         : state.uncommitted.has(f) ? '<span class="badge" title="Geändert, aber noch nicht committet">M</span>' : '';
-      html.push(`<div class="node file${active}" data-file="${esc(f)}">${/\.(md|markdown|txt)$/i.test(f) ? ICON_FILE : ICON_CODE}<span class="name">${esc(basename(f).replace(/\.(md|markdown)$/i, ''))}</span>${badge}</div>`);
+      html.push(`<div class="node file${active}" data-file="${esc(f)}" draggable="true">${/\.(md|markdown|txt)$/i.test(f) ? ICON_FILE : ICON_CODE}<span class="name">${esc(basename(f).replace(/\.(md|markdown)$/i, ''))}</span>${badge}</div>`);
     }
   };
   walk(tree);
@@ -551,29 +569,48 @@ $('#tree').addEventListener('contextmenu', (e) => {
     showMenu(e.clientX, e.clientY, [
       ['Neue Datei hier', () => newFile(dir), '', '', 'plus'],
       ['Neuer Ordner hier', () => newFolder(dir), '', '', 'folder-simple'],
-      ...(dir ? [['Im Explorer zeigen', () => T.opener.revealItemInDir(state.root + '/' + dir), '', '', 'arrow-square-out']] : []),
+      ...(dir ? [['Im Explorer zeigen', () => T.opener.revealItemInDir(state.root + '/' + dir), '', '', 'arrow-square-out'],
+        null,
+        ['Ordner umbenennen oder verschieben', () => renameFolder(dir), '', '', 'pencil-simple'],
+        ['Ordner löschen', () => deleteFolder(dir), 'danger-text', '', 'trash']] : []),
     ]);
   }
 });
 
 /* ----------------------------------------------------------- file actions */
 
-async function openFile(rel, { skipGuard = false, line = null } = {}) {
-  if (rel === state.current && !line) return;
-  if (!skipGuard && rel !== state.current && !(await guardDirty('öffnen'))) return;
-  let text;
-  try { text = await invoke('read_file', { root: state.root, rel }); }
-  catch (e) { toast(errText(e), 'error'); return; }
+async function openFile(rel, { line = null } = {}) {
+  if (rel === state.current) { if (line) jumpToLine(line); return; } // never reload: there may be unsaved text
+  const root = state.root;
+  let text = null;
+  if (!tabOf(rel)?.buf) {
+    try { text = await invoke('read_file', { root, rel }); }
+    catch (e) {
+      toast(errText(e), 'error');
+      if (tabOf(rel) && rel !== state.current) { state.tabs = state.tabs.filter((t) => t.rel !== rel); renderTabs(); }
+      return;
+    }
+  }
   await state.editorReady;
+  if (root !== state.root || rel === state.current) return;
+  stashCurrent();
+  let tab = tabOf(rel);
+  if (!tab) { // new tabs open next to the current one
+    tab = { rel };
+    state.tabs.splice(state.tabs.findIndex((t) => t.rel === state.current) + 1 || state.tabs.length, 0, tab);
+  }
+  const buf = tab.buf; tab.buf = null;
   if (state.current && state.current !== rel) state.prevFile = state.current;
   state.recentFiles = [rel, ...(state.recentFiles || []).filter((f) => f !== rel)].slice(0, 20);
   state.current = rel;
   setEditorKind(rel);
   setLinkBase();
   showEditor(true);
-  loadIntoEditor(text);
+  loadIntoEditor(buf ? buf.value : text);
+  if (buf) { state.diskText = buf.diskText; state.baseline = buf.baseline; state.dirty = true; }
+  if (tab.scroll && !line) { editorScroller().scrollTop = tab.scroll; requestAnimationFrame(() => { if (state.current === rel) editorScroller().scrollTop = tab.scroll; }); }
   state.settings.lastFile[state.root] = rel;
-  persist();
+  rememberTabs();
   renderTree();
   renderTitle();
   if (!$('#history').hidden) openHistory();
@@ -591,7 +628,7 @@ function loadIntoEditor(text) {
   state.diskText = text;
   state.baseline = editorValue();
   state.dirty = false;
-  updateWords();
+  updateWords(); findRefresh();
   const ir = document.querySelector('.vditor-ir pre.vditor-reset');
   if (ir) ir.scrollTop = 0;
   $('#plain').scrollTop = 0;
@@ -653,34 +690,47 @@ function jumpToLine(line) {
   }
 }
 
-async function saveCurrent({ ask: askMsg = false, quiet = false } = {}) {
-  if (!state.current) return true;
-  clearTimeout(state.autoCommitTimer);
+const saveCurrent = (opts) => (state.current ? saveFile(state.current, opts) : Promise.resolve(true));
+
+/* Saves one open file. The user may switch tabs meanwhile, so the result goes to wherever
+   the file is then: the editor or its tab in the background. */
+async function saveFile(rel, { ask: askMsg = false, quiet = false } = {}) {
+  const here = rel === state.current;
+  const src = here ? { value: editorValue(), diskText: state.diskText, baseline: state.baseline } : tabOf(rel)?.buf;
+  if (!src) return true;
+  if (here) clearTimeout(state.autoCommitTimer);
   let message = null;
-  const value = editorValue();
+  const { value, diskText, baseline } = src;
+  const settle = (content) => {
+    if (rel === state.current) {
+      state.diskText = content; state.baseline = value;
+      state.dirty = editorValue() !== value;
+    } else {
+      const t = tabOf(rel);
+      if (t?.buf) t.buf = t.buf.value === value ? null : { ...t.buf, diskText: content, baseline: value };
+    }
+    renderTitle();
+  };
   // Nothing edited: keep the file byte-for-byte (no reformatting churn).
   // Keep Windows line endings if the file had them (the editors work with \n).
-  const crlf = state.diskText.includes('\r\n');
-  const content = value === state.baseline ? state.diskText : crlf ? value.replace(/\r?\n/g, '\r\n') : value;
-  if (content === state.diskText && !state.uncommitted.has(state.current)) {
+  const crlf = diskText.includes('\r\n');
+  const content = value === baseline ? diskText : crlf ? value.replace(/\r?\n/g, '\r\n') : value;
+  if (content === diskText && !state.uncommitted.has(rel)) {
     if (!quiet) toast('Keine Änderungen');
-    state.dirty = false; renderTitle();
+    settle(content);
     return true;
   }
   if (!(await ensureProposalBranch())) return false;
   if (askMsg) {
-    message = await promptText('Commit', 'Was hast du geändert?', `Update ${basename(state.current)}`, 'Wird als Commit-Nachricht gespeichert.');
+    message = await promptText('Commit', 'Was hast du geändert?', `Update ${basename(rel)}`, 'Wird als Commit-Nachricht gespeichert.');
     if (message === null) return false;
   }
   try {
-    const r = await invoke('save_file', { root: state.root, rel: state.current, content, message });
-    state.diskText = content;
-    state.baseline = value;
-    state.dirty = editorValue() !== state.baseline;
-    renderTitle();
+    const r = await invoke('save_file', { root: state.root, rel, content, message });
+    settle(content);
     document.dispatchEvent(new Event('pellpad:files'));
     if (r.committed) {
-      if (!quiet) toast(`Committet: ${basename(state.current)}`);
+      if (!quiet) toast(`Committet: ${basename(rel)}`);
       scheduleSync();
     }
     await refreshStatus();
@@ -702,11 +752,11 @@ async function newFile(dir = '') {
   if (!rel) return;
   rel = normPath(rel.replace(/\\/g, '/'));
   if (!/\.(md|markdown|txt|ya?ml|j2|cfg|ini)$/i.test(rel) && !(state.ansible && /(^|\/)(hosts|inventor(y|ies)\/[^.]+)$/.test(rel))) rel += '.md';
-  if (!(await guardDirty('anlegen'))) return;
+  if (!(await ensureProposalBranch())) return;
   try {
     await invoke('create_file', { root: state.root, rel });
     await refreshFiles();
-    await openFile(rel, { skipGuard: true });
+    await openFile(rel);
     scheduleSync();
   } catch (e) { toast(errText(e), 'error'); }
 }
@@ -722,14 +772,14 @@ async function newFolder(dir = '') {
   folder = normPath(folder.replace(/\\/g, '/'));
   if (!folder) return;
   if (state.files.some((f) => f.startsWith(folder + '/'))) { toast(`„${folder}“ gibt es schon.`, 'error'); return; }
-  if (!(await guardDirty('anlegen'))) return;
+  if (!(await ensureProposalBranch())) return;
   const rel = folder + '/README.md';
   try {
     await invoke('create_file', { root: state.root, rel, content: `# ${basename(folder)}\n` });
     let acc = '';
     for (const part of folder.split('/')) { acc = acc ? acc + '/' + part : part; state.openFolders.add(acc); }
     await refreshFiles();
-    await openFile(rel, { skipGuard: true });
+    await openFile(rel);
     scheduleSync();
   } catch (e) { toast(errText(e), 'error'); }
 }
@@ -746,20 +796,15 @@ async function renameFile(from) {
   if (!to || to === from) return;
   to = normPath(to.replace(/\\/g, '/'));
   if (!/\.(md|markdown|txt|ya?ml|j2|cfg|ini)$/i.test(to)) to += '.md';
-  if (from === state.current && !(await guardDirty('umbenennen'))) return;
-  try {
-    await invoke('rename_file', { root: state.root, from, to });
-    if (state.current === from) { state.current = to; setLinkBase(); state.settings.lastFile[state.root] = to; persist(); }
-    await refreshFiles(); renderTitle(); scheduleSync();
-    checkLinks();
-  } catch (e) { toast(errText(e), 'error'); }
+  await movePath(from, to, false);
 }
 
 async function deleteFile(rel) {
   if (!(await ask('Datei löschen?', `„${rel}“ wird gelöscht und die Löschung committet. Frühere Versionen bleiben in der Git-Historie erhalten.`, 'Löschen', true))) return;
+  if (!(await ensureProposalBranch())) return;
   try {
     await invoke('delete_file', { root: state.root, rel });
-    if (state.current === rel) { state.current = null; state.dirty = false; showEditor(false); }
+    await closeTab(rel, { force: true });
     await refreshFiles(); renderTitle(); scheduleSync();
   } catch (e) { toast(errText(e), 'error'); }
 }
@@ -771,6 +816,7 @@ function showEditor(on) {
 }
 
 function renderTitle() {
+  renderTabs();
   const name = state.root ? basename(state.root) : '';
   const file = state.current ? state.current : '';
   $('#sb-file').textContent = file ? (state.dirty ? '● ' : '') + file : '';
@@ -800,7 +846,7 @@ function startPeriodic() {
 
 async function doSync({ reason = 'manual', strategy = null } = {}) {
   if (!state.root || state.syncing) return;
-  if (reason === 'manual' && state.dirty && !(await saveCurrent({ quiet: true }))) return;
+  if (reason === 'manual' && !(await saveAll())) return;
   clearTimeout(state.syncTimer); clearTimeout(state.retryTimer);
   state.syncing = true; renderSync();
   const root = state.root;
@@ -836,14 +882,16 @@ async function doSync({ reason = 'manual', strategy = null } = {}) {
 
 async function afterPull(where = 'auf dem Server') {
   await refreshFiles();
+  await refreshTabs(where);
   if (!state.current) return;
-  if (!state.files.includes(state.current)) {
+  if (await fileGone(state.current)) {
     toast(`„${state.current}“ wurde ${where} gelöscht oder verschoben.`);
-    if (!state.dirty) { state.current = null; showEditor(false); renderTitle(); }
+    if (!state.dirty) await closeTab(state.current, { force: true });
     return;
   }
-  const text = await invoke('read_file', { root: state.root, rel: state.current }).catch(() => null);
-  if (text === null || text === state.diskText) return;
+  const rel = state.current;
+  const text = await invoke('read_file', { root: state.root, rel }).catch(() => null);
+  if (text === null || rel !== state.current || text === state.diskText) return;
   if (state.dirty) {
     toast(`„${basename(state.current)}“ wurde ${where} geändert. Deine ungespeicherten Änderungen bleiben im Editor. Beim Speichern gewinnt deine Version, die andere bleibt im Verlauf.`, '', 9000);
     state.diskText = text;
@@ -1076,7 +1124,7 @@ $('#repo-switch').onclick = (e) => {
 
 async function closeRepo() {
   if (!(await guardDirty('schließen'))) return;
-  state.root = null; state.current = null; state.dirty = false;
+  state.root = null; state.current = null; state.dirty = false; state.tabs = [];
   invoke('watch_repo', { root: null }).catch(() => {});
   clearInterval(state.periodicTimer); clearTimeout(state.syncTimer); clearTimeout(state.retryTimer);
   state.settings.lastRepo = null; persist();
@@ -1142,7 +1190,8 @@ document.addEventListener('click', (e) => {
   e.preventDefault();
   let target = href.replace(state.linkBase, '');
   if (/^(https?:|mailto:)/i.test(target)) { T.opener.openUrl(target); return; }
-  target = decodeURI(target.split('#')[0]);
+  target = target.split('#')[0];
+  try { target = decodeURI(target); } catch { /* a lone % is part of the name */ }
   const rel = normPath((dirname(state.current || '') ? dirname(state.current) + '/' : '') + target);
   if (state.files.includes(rel)) openFile(rel);
   else toast(`Link-Ziel nicht gefunden: ${target}`);
@@ -1169,7 +1218,7 @@ document.addEventListener('click', (e) => {
 
 /* Window close guard */
 T.window.getCurrentWindow().onCloseRequested(async (ev) => {
-  if (!state.dirty) return;
+  if (!dirtyFiles().length) return;
   ev.preventDefault();
   if (await guardDirty('beenden')) T.window.getCurrentWindow().destroy();
 });
@@ -1182,7 +1231,7 @@ let linkTimer = 0;
 async function checkLinks({ quiet = true } = {}) {
   if (!state.root) return;
   let fixes = await invoke('broken_links', { root: state.root }).catch(() => []);
-  if (state.dirty) fixes = fixes.filter((f) => f.file !== state.current);
+  fixes = fixes.filter((f) => !isDirty(f.file));
   if (quiet) fixes = fixes.filter((f) => !linksDismissed.has(linkKey(f)));
   if (!fixes.length) { if (!quiet) toast('Alle Links zeigen auf vorhandene Dateien.'); return; }
   if (quiet && modalOpen()) { clearTimeout(linkTimer); linkTimer = setTimeout(() => checkLinks(), 3000); return; } // do not replace an open dialog
@@ -1235,7 +1284,9 @@ window.addEventListener('focus', debounce(() => {
   $("#sb-outline").classList.toggle("on", !!state.settings.outline);
   renderRecent();
   await state.editorReady;
-  if (state.settings.lastRepo) await openRepo(state.settings.lastRepo, { silent: true });
+  const external = await invoke('startup_file').catch(() => null); // double click in the Explorer
+  if (external) await openExternal(external);
+  if (!state.root && state.settings.lastRepo) await openRepo(state.settings.lastRepo, { silent: true });
   if (!state.root && !state.settings.sampleDone) await firstRun();
   if (!state.root) { document.body.classList.add('no-repo'); renderRecent(); }
   await showWhatsNew();

@@ -12,6 +12,10 @@
 | Speichern (Commit) | Strg+S |
 | Speichern mit eigener Nachricht | Strg+Shift+S |
 | Datei öffnen | Strg+P |
+| Tab schließen | Strg+W |
+| Suchen in der Datei | Strg+F |
+| Suchen und ersetzen | Strg+H |
+| Drucken oder PDF | Strg+Alt+D |
 | Neue Datei | Strg+N |
 | Schnellnotiz | Strg+Alt+N |
 | Zur vorherigen Datei | Strg+Tab |
