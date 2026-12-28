@@ -138,13 +138,14 @@ async function movePath(from, to, isDir, { undo = false } = {}) {
   if (!to || from === to) return false;
   if (!(await ensureProposalBranch())) return false;
   clearTimeout(state.autoCommitTimer);
+  const guard = await guardWorkflowPush([to]);
   diskBusy = true; // our own move must not look like a deletion from outside
   try {
     await invoke(isDir ? 'rename_folder' : 'rename_file', { root: state.root, from, to });
     remapPaths(from, to, isDir);
     if (dirname(to)) dirname(to).split('/').reduce((acc, part) => { const p = acc ? acc + '/' + part : part; state.openFolders.add(p); return p; }, '');
-    await refreshFiles(); rememberTabs(); renderTitle(); scheduleSync();
-  } catch (e) { toast(errText(e), 'error'); await refreshFiles(); return false; }
+    await refreshFiles(); rememberTabs(); renderTitle(); scheduleSync(); guard.done();
+  } catch (e) { guard.undo(); toast(errText(e), 'error'); await refreshFiles(); return false; }
   finally { diskBusy = false; }
   if (undo) toastAction(`„${basename(from)}“ liegt jetzt in ${dirname(to) ? `„${dirname(to)}“` : 'der obersten Ebene'}`, 'Rückgängig', () => movePath(to, from, isDir));
   checkLinks();

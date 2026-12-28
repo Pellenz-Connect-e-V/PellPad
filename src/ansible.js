@@ -143,7 +143,7 @@ function scanYaml(m, file, text) {
 async function loadAnsibleModel() {
   if (!state.root || !state.ansible) return;
   const root = state.root;
-  const files = state.files.filter((f) => !/\.(md|markdown|txt)$/i.test(f));
+  const files = state.files.filter((f) => !/\.(md|markdown|txt)$/i.test(f) && !isCi(f));
   const wanted = files.filter((f) => !/\.j2$/i.test(f));
   // Read changed files only (cache by path; current editor text wins).
   const reads = await Promise.all(wanted.map((f) => (f === state.current && state.code ? Promise.resolve(editorValue())
@@ -397,13 +397,10 @@ function ansibleComplete(ctx) {
 
   // Slash commands: "/" at line start (after indentation or "- ").
   if ((mm = before.match(/^(\s*)(-\s+)?\/([\w-]*)$/))) {
-    const q = mm[3].toLowerCase();
     const from = line.from + mm[1].length; // replaces an already typed "- " as well
     return {
       from, filter: false,
-      options: SLASH_ANS
-        .filter(([id, label]) => !q || id.startsWith(q) || label.toLowerCase().includes(q))
-        .map(([id, label, detail, tpl]) => CM.snippetCompletion(tpl, { label: '/' + id, detail: label, info: detail, type: 'text', boost: id === 'task' || id === 'play' ? 2 : 0 })),
+      options: slashOptions(slashItems('ansible', SLASH_ANS, mm[3]), ({ rest: [tpl] }) => tpl),
     };
   }
   // hosts: <group|host>

@@ -18,6 +18,7 @@ const DEFAULTS = {
   recent: [],               // [{path, name}]
   lastFile: {},             // repo -> rel path
   tabs: {},                 // repo -> open files
+  pushPaused: {},           // repo -> true: only upload on request (see workflows.js)
   sideWidth: 264,
 };
 
@@ -259,6 +260,7 @@ function initEditor() {
       input: onInput,
       after: () => {
         applySpellcheck();
+        patchVditorHint(vditor.vditor);
         const pre = document.querySelector('.vditor-ir pre.vditor-reset');
         new MutationObserver(() => {
           pre.querySelectorAll('code, .vditor-ir__marker--pre, .vditor-ir__marker').forEach((el) => { el.spellcheck = false; });
@@ -276,24 +278,24 @@ function initEditor() {
 
 const today = () => new Date().toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
 const SLASH = [
-  ['h1', 'text-h-one', 'Überschrift 1', 'Großer Abschnittstitel', '# \u2063'],
-  ['h2', 'text-h-two', 'Überschrift 2', 'Mittlerer Abschnittstitel', '## \u2063'],
-  ['h3', 'text-h-three', 'Überschrift 3', 'Kleiner Abschnittstitel', '### \u2063'],
-  ['liste', 'list-bullets', 'Aufzählung', 'Liste mit Punkten', '- \u2063'],
-  ['nummer', 'list-numbers', 'Nummerierte Liste', 'Liste mit Zahlen', '1. \u2063'],
-  ['aufgabe', 'list-checks', 'Aufgabenliste', 'Liste zum Abhaken', '- [ ] \u2063'],
-  ['zitat', 'quotes', 'Zitat', 'Eingerückter Zitatblock', '> \u2063'],
-  ['code', 'code-block', 'Code-Block', 'Mit Syntax-Hervorhebung', '```\n\u2063\n```'],
-  ['tabelle', 'table', 'Tabelle', '3 Spalten, 2 Zeilen', '| \u2063Spalte 1 | Spalte 2 | Spalte 3 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |'],
-  ['linie', 'minus', 'Trennlinie', 'Horizontale Linie', '---\n'],
-  ['formel', 'function', 'Formel', 'Mathe mit KaTeX', '$$\nE = mc^2\n$$'],
-  ['diagramm', 'graph', 'Diagramm', 'Mermaid-Flussdiagramm', '```mermaid\ngraph LR\n  A[Start] --> B[Ziel]\n```'],
-  ['hinweis', 'info', 'Hinweis', 'Hervorgehobener Zitatblock', '> **Hinweis:** \u2063'],
-  ['fussnote', 'note', 'Fußnote', 'Verweis mit Erklärung unten', '[^1]\n\n[^1]: \u2063'],
-  ['inhalt', 'list-magnifying-glass', 'Inhaltsverzeichnis', 'Aus den Überschriften', '[toc]\n'],
-  ['link', 'link', 'Link', 'Text mit Adresse', '[Text](https://)'],
-  ['bild', 'image', 'Bild', 'Datei auswählen und ins Repo legen', '\u2063image'],
-  ['datum', 'calendar-blank', 'Datum', 'Heutiges Datum', () => today()],
+  ['h1', 'Überschrift 1', 'Großer Abschnittstitel', '# \u2063'],
+  ['h2', 'Überschrift 2', 'Mittlerer Abschnittstitel', '## \u2063'],
+  ['h3', 'Überschrift 3', 'Kleiner Abschnittstitel', '### \u2063'],
+  ['liste', 'Aufzählung', 'Liste mit Punkten', '- \u2063'],
+  ['nummer', 'Nummerierte Liste', 'Liste mit Zahlen', '1. \u2063'],
+  ['aufgabe', 'Aufgabenliste', 'Liste zum Abhaken', '- [ ] \u2063'],
+  ['zitat', 'Zitat', 'Eingerückter Zitatblock', '> \u2063'],
+  ['code', 'Code-Block', 'Mit Syntax-Hervorhebung', '```\n\u2063\n```'],
+  ['tabelle', 'Tabelle', '3 Spalten, 2 Zeilen', '| \u2063Spalte 1 | Spalte 2 | Spalte 3 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |'],
+  ['linie', 'Trennlinie', 'Horizontale Linie', '---\n'],
+  ['formel', 'Formel', 'Mathe mit KaTeX', '$$\nE = mc^2\n$$'],
+  ['diagramm', 'Diagramm', 'Mermaid-Flussdiagramm', '```mermaid\ngraph LR\n  A[Start] --> B[Ziel]\n```'],
+  ['hinweis', 'Hinweis', 'Hervorgehobener Zitatblock', '> **Hinweis:** \u2063'],
+  ['fussnote', 'Fußnote', 'Verweis mit Erklärung unten', '[^1]\n\n[^1]: \u2063'],
+  ['inhalt', 'Inhaltsverzeichnis', 'Aus den Überschriften', '[toc]\n'],
+  ['link', 'Link', 'Text mit Adresse', '[Text](https://)'],
+  ['bild', 'Bild', 'Datei auswählen und ins Repo legen', '\u2063image'],
+  ['datum', 'Datum', 'Heutiges Datum', () => today()],
 ];
 
 function slashHints(key) {
@@ -301,13 +303,7 @@ function slashHints(key) {
   // that) and the user is not inside a code block.
   const sel = getSelection();
   if (sel.anchorNode && sel.anchorNode.parentElement?.closest('pre code, .vditor-ir__marker--pre, code')) return [];
-  const q = key.toLowerCase();
-  return SLASH
-    .filter(([id, , label]) => !q || id.startsWith(q) || label.toLowerCase().includes(q))
-    .map(([, ic, label, sub, value]) => ({
-      value: typeof value === 'function' ? value() : value,
-      html: `<span class="slash"><span class="ico-box">${icon(ic)}</span><span><b>${esc(label)}</b><small>${esc(sub)}</small></span></span>`,
-    }));
+  return slashHintList(slashItems('md', SLASH, key), ({ rest: [value] }) => (typeof value === 'function' ? value() : value));
 }
 
 /* The "Bild" command inserts a marker; replace it with a file picker. */
@@ -563,6 +559,7 @@ $('#tree').addEventListener('contextmenu', (e) => {
     showMenu(e.clientX, e.clientY, [
       ['Neue Datei hier', () => newFile(dir), '', '', 'plus'],
       ['Neuer Ordner hier', () => newFolder(dir), '', '', 'folder-simple'],
+      ['Aus Vorlage …', () => newFromTemplate(dir), '', '', 'tree-structure'],
       ...(dir ? [['Im Explorer zeigen', () => T.opener.revealItemInDir(state.root + '/' + dir), '', '', 'arrow-square-out'],
         null,
         ['Ordner umbenennen oder verschieben', () => renameFolder(dir), '', '', 'pencil-simple'],
@@ -609,7 +606,7 @@ async function openFile(rel, { line = null } = {}) {
   renderTitle();
   if (!$('#history').hidden) openHistory();
   if (typeof renderXref === 'function') renderXref();
-  $('#view-xref').hidden = !(state.ansible && state.code);
+  $('#view-xref').hidden = !(state.ansible && state.code) || isCi(rel);
   $('#view-outline').hidden = !!(state.code || state.plain);
   if (line) jumpToLine(line);
   else focusEditor();
@@ -652,7 +649,8 @@ function codeEditor() {
     cmInstance = CM.create($('#code'), {
       kind: 'yaml',
       onChange: () => onInput(),
-      complete: (ctx) => (typeof ansibleComplete === 'function' ? ansibleComplete(ctx) : null),
+      complete: (ctx) => (isCi(state.current) ? workflowComplete(ctx) : ansibleComplete(ctx)),
+      renderOption: renderSlashOption,
       onCtrlClick: (w) => (typeof ansibleCtrlClick === 'function' ? ansibleCtrlClick(w) : false),
       hover: (w) => (typeof ansibleHover === 'function' ? ansibleHover(w) : null),
     });
@@ -747,12 +745,13 @@ async function newFile(dir = '') {
   rel = normPath(rel.replace(/\\/g, '/'));
   if (!/\.(md|markdown|txt|ya?ml|j2|cfg|ini)$/i.test(rel) && !(state.ansible && /(^|\/)(hosts|inventor(y|ies)\/[^.]+)$/.test(rel))) rel += '.md';
   if (!(await ensureProposalBranch())) return;
-  try {
-    await invoke('create_file', { root: state.root, rel });
-    await refreshFiles();
-    await openFile(rel);
-    scheduleSync();
-  } catch (e) { toast(errText(e), 'error'); }
+  const guard = await guardWorkflowPush([rel]);
+  try { await invoke('create_file', { root: state.root, rel }); }
+  catch (e) { guard.undo(); toast(errText(e), 'error'); return; }
+  await refreshFiles();
+  await openFile(rel);
+  scheduleSync();
+  guard.done();
 }
 
 /* Git keeps no empty folders, so a new folder starts with a README.md the user can rename. */
@@ -768,20 +767,24 @@ async function newFolder(dir = '') {
   if (state.files.some((f) => f.startsWith(folder + '/'))) { toast(`„${folder}“ gibt es schon.`, 'error'); return; }
   if (!(await ensureProposalBranch())) return;
   const rel = folder + '/README.md';
+  const guard = await guardWorkflowPush([rel]);
   try {
     await invoke('create_file', { root: state.root, rel, content: `# ${basename(folder)}\n` });
+    guard.done();
     let acc = '';
     for (const part of folder.split('/')) { acc = acc ? acc + '/' + part : part; state.openFolders.add(acc); }
     await refreshFiles();
     await openFile(rel);
     scheduleSync();
-  } catch (e) { toast(errText(e), 'error'); }
+  } catch (e) { guard.undo(); toast(errText(e), 'error'); }
 }
 
 function newMenu(x, y, dir = '') {
   showMenu(x, y, [
     ['Neue Datei', () => newFile(dir), '', dir ? '' : 'Strg+N', 'file-text'],
     ['Neuer Ordner', () => newFolder(dir), '', '', 'folder-simple'],
+    null,
+    ['Aus Vorlage …', () => newFromTemplate(dir), '', '', 'tree-structure'],
   ]);
 }
 
@@ -839,14 +842,15 @@ function startPeriodic() {
   if (min > 0) state.periodicTimer = setInterval(() => { if (!state.dirty) doSync({ reason: 'periodic' }); }, min * 60000);
 }
 
-async function doSync({ reason = 'manual', strategy = null } = {}) {
+/* reason 'manual' and 'push' always upload. Everything else only fetches while the push is paused. */
+async function doSync({ reason = 'manual', strategy = null, push = !pushPaused() || (!strategy && ['manual', 'push'].includes(reason)) } = {}) {
   if (!state.root || state.syncing || state.single) return;
   if (reason === 'manual' && !(await saveAll())) return;
   clearTimeout(state.syncTimer); clearTimeout(state.retryTimer);
   state.syncing = true; renderSync();
   const root = state.root;
   let r;
-  try { r = await invoke('sync', { root, strategy }); }
+  try { r = await invoke('sync', { root, strategy, push }); }
   catch (e) { r = { state: 'error', message: errText(e), conflicts: [], pulled: false, status: null }; }
   state.syncing = false;
   if (root !== state.root) return;
@@ -906,6 +910,7 @@ function renderSync() {
   else if (s.state === 'offline') { cls = 'pending'; ic = 'cloud-slash'; label = waiting ? `Offline, ${waiting} warten` : 'Offline'; title = 'Server nicht erreichbar. Neuer Versuch automatisch.'; }
   else if (s.state === 'auth') { cls = 'error'; ic = 'warning'; label = 'Anmeldung fehlgeschlagen'; title = 'Klicken für Details'; }
   else if (s.state === 'error') { cls = 'error'; ic = 'warning'; label = 'Sync-Fehler'; title = 'Klicken für Details'; }
+  else if (pushPaused()) { cls = 'pending'; ic = 'cloud-arrow-up'; label = waiting ? `Push pausiert, ${waiting}` : 'Push pausiert'; title = 'PellPad lädt in diesem Repo nichts von selbst hoch. Klicken lädt jetzt hoch, Rechtsklick schaltet den automatischen Push wieder ein.'; }
   else if (st.ahead > 0) { cls = 'pending'; ic = 'cloud-arrow-up'; label = `${waiting} warten`; }
   else if (st.behind > 0) { cls = 'pending'; ic = 'cloud-arrow-down'; label = `${st.behind} neu auf dem Server`; }
   else if (s.state === 'ok') { cls = 'ok'; label = `Synchronisiert ${relTime(s.at)}`; }
@@ -920,6 +925,7 @@ setInterval(renderSync, 30000);
 function syncHint(msg = '') {
   const m = msg.toLowerCase();
   if (/index\.lock|unable to create .*\.lock/.test(m)) return 'Ein anderes Programm arbeitet gerade im selben Repository, zum Beispiel ein Terminal oder GitHub Desktop. Kurz warten und erneut versuchen.';
+  if (/refusing to allow .*workflow|without .?workflows?.? (scope|permission)/.test(m)) return 'Deine Anmeldung darf keine Workflow-Dateien hochladen. Bei einem eigenen Token auf GitHub das Recht „workflow“ ergänzen (bei feingranularen Token „Workflows: Read and write“), dann in der Git-Verwaltung neu anmelden.';
   if (/secret|gh009/.test(m) && /push|declined|reject/.test(m)) return 'Der Server hat den Push abgelehnt, weil ein Commit ein Passwort, Token oder einen Schlüssel enthält. Entferne die Stelle, speichere neu und versuche es erneut.';
   if (/gh013|repository rule|protected branch|cannot force-push|ruleset/.test(m)) return 'Eine Schutzregel auf dem Server lehnt den Push ab. Arbeite mit einem Vorschlag (Branch und Pull Request) oder bitte jemanden mit Admin-Rechten, die Regeln zu prüfen.';
   if (/repository not found|not found/.test(m)) return 'Das Repository wurde auf dem Server nicht gefunden, oder dir fehlt der Zugriff darauf.';
@@ -987,7 +993,7 @@ async function checkRemote() {
   $('#incoming').hidden = false;
 }
 function hideIncoming() { $('#incoming').hidden = true; incomingFor = null; }
-$('#incoming-load').onclick = async () => { hideIncoming(); await doSync(); };
+$('#incoming-load').onclick = async () => { hideIncoming(); await doSync({ push: !pushPaused() }); };
 $('#incoming-dismiss').onclick = () => { incomingDismissed = incomingFor?.key || ''; hideIncoming(); };
 setInterval(checkRemote, 60000);
 
@@ -1154,6 +1160,14 @@ $('#btn-settings').onclick = $('#sb-settings').onclick = () => openSettings();
 $('#sb-sync').onclick = () => (!state.status?.has_remote ? openGitManager()
   : ['auth', 'error'].includes(state.sync.state) && !state.syncing ? showSyncError()
   : state.sync.state === 'conflict' && $('#conflict').hidden ? showConflict(conflictFiles) : doSync());
+$('#sb-sync').addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  if (!state.status?.has_remote) return;
+  showMenu(e.clientX, e.clientY, [
+    ['Jetzt synchronisieren', () => doSync(), '', '', 'arrows-clockwise'],
+    pushPaused() ? ['Automatischen Push einschalten', () => setPushPaused(false), '', '', 'cloud-arrow-up'] : ['Automatischen Push pausieren', () => setPushPaused(true), '', '', 'cloud-slash'],
+  ]);
+});
 $('#sb-branch').onclick = () => toast(state.status?.upstream ? `Branch ${state.status.branch} folgt ${state.status.upstream}` : `Branch ${state.status?.branch || '-'} (kein Upstream)`);
 $('#btn-new').onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); newMenu(r.left, r.bottom + 4); };
 $('#btn-open').onclick = pickRepo;

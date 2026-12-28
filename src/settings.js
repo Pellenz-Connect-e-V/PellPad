@@ -85,6 +85,7 @@ async function openSettings(tab = 'look') {
       </div>
       <div class="checks">
         ${check('watchRemote', s.watchRemote, 'Änderungen anderer jede Minute prüfen', 'Offene Dateien werden automatisch aktualisiert, solange du dort nichts Ungespeichertes hast.')}
+        ${state.root && !state.single ? check('pushPaused', pushPaused(), `Automatischen Push für „${esc(basename(state.root))}“ pausieren`, 'Holt weiter Änderungen, lädt aber nur per Klick hoch. PellPad schaltet das ein, wenn ein Workflow-Ordner entsteht.') : ''}
       </div>
       <div class="help">Server, Anmeldung und Git-Identität verwaltest du in der <a href="#" id="set-gm">Git-Verwaltung</a>.</div>`,
     keys: `<h4>Tastenkürzel</h4><div class="help keys-now">Änderungen gelten sofort.</div><div id="set-keys-root">${shortcutsBody()}</div>`,
@@ -167,6 +168,7 @@ async function openSettings(tab = 'look') {
   s.theme = r.theme; s.accent = r.accent; s.accentCustom = r.accentCustom;
   s.autoSyncDelay = +r.autoSyncDelay; s.periodicSync = +r.periodicSync; s.autoCommit = +r.autoCommit;
   s.askCommitMessage = r.askCommitMessage; s.watchRemote = r.watchRemote; s.spellcheck = r.spellcheck; s.autoUpdate = r.autoUpdate;
+  if ('pushPaused' in r && r.pushPaused !== pushPaused()) setPushPaused(r.pushPaused);
   persist(); applyTheme(); startPeriodic(); applySpellcheck();
   if (goGit) setTimeout(() => openGitManager(), 0);
   if (goLog) setTimeout(() => showChangelog(), 0);

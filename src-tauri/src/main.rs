@@ -202,6 +202,12 @@ fn is_ansible(p: &str) -> bool {
         && (name == "hosts" || l.split('/').any(|seg| seg == "inventory" || seg == "inventories"))
 }
 
+/// Workflows and other YAML of the server's CI: .github, .gitea and .forgejo.
+fn is_ci(p: &str) -> bool {
+    let l = p.to_lowercase();
+    [".github/", ".gitea/", ".forgejo/"].iter().any(|d| l.starts_with(d)) && (l.ends_with(".yml") || l.ends_with(".yaml"))
+}
+
 fn is_editable(p: &str) -> bool {
     is_md(p) || is_ansible(p)
 }
@@ -454,7 +460,7 @@ async fn list_files(root: String, ansible: Option<bool>) -> Result<Vec<String>, 
     let out = git(r, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
     let mut files: Vec<String> = out
         .split('\0')
-        .filter(|f| !f.is_empty() && (is_md(f) || (ansible && is_ansible(f))))
+        .filter(|f| !f.is_empty() && (is_md(f) || is_ci(f) || (ansible && is_ansible(f))))
         .filter(|f| r.join(f).is_file())
         .map(|s| s.to_string())
         .collect();
@@ -520,6 +526,64 @@ async fn create_file(root: String, rel: String, content: Option<String>) -> Resu
     fs::write(&p, initial).map_err(|e| e.to_string())?;
     commit_paths(Path::new(&root), &format!("Neue Datei {rel}"), &[&rel])?;
     Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct NewFile {
+    rel: String,
+    content: String,
+}
+
+/// Which of these paths are already taken? (The tree does not list every file type.)
+#[tauri::command]
+async fn existing_paths(root: String, rels: Vec<String>) -> Result<Vec<String>, String> {
+    let mut out = vec![];
+    for rel in rels {
+        if safe_path(&root, &rel)?.exists() { out.push(rel); }
+    }
+    Ok(out)
+}
+
+/// Creates the files of a template in one commit. Existing files are left alone.
+/// Returns the created paths. If anything fails, nothing stays behind.
+#[tauri::command]
+async fn create_files(root: String, files: Vec<NewFile>, message: String) -> Result<Vec<String>, String> {
+    let mut todo = vec![];
+    for f in &files {
+        require_md(&f.rel)?;
+        todo.push((safe_path(&root, &f.rel)?, f));
+    }
+    let _lock = repo_lock();
+    todo.retain(|(p, _)| !p.exists());
+    if todo.is_empty() {
+        return Err("Alle Dateien dieser Vorlage gibt es schon.".into());
+    }
+    let rels: Vec<&str> = todo.iter().map(|(_, f)| f.rel.as_str()).collect();
+    let write = || -> Result<(), String> {
+        for (p, f) in &todo {
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            fs::write(p, &f.content).map_err(|e| e.to_string())?;
+        }
+        commit_paths(Path::new(&root), &message, &rels).map(|_| ())
+    };
+    if let Err(e) = write() {
+        let mut undo = vec!["rm", "-q", "--cached", "--ignore-unmatch", "--"];
+        undo.extend_from_slice(&rels);
+        let _ = run_git(Path::new(&root), &undo);
+        for (p, _) in &todo {
+            let _ = fs::remove_file(p);
+            // Empty folders only: remove_dir refuses anything else.
+            let mut dir = p.parent();
+            while let Some(d) = dir.filter(|d| *d != Path::new(&root)) {
+                if fs::remove_dir(d).is_err() { break; }
+                dir = d.parent();
+            }
+        }
+        return Err(e);
+    }
+    Ok(rels.into_iter().map(String::from).collect())
 }
 
 #[tauri::command]
@@ -927,7 +991,8 @@ fn classify(e: &str) -> &'static str {
 }
 
 /// strategy: None = normal, Some("mine") = keep local on conflict, Some("theirs") = keep remote.
-fn do_sync(root: &Path, strategy: Option<&str>) -> Result<SyncResult, String> {
+/// push = false only fetches and merges; local commits wait.
+fn do_sync(root: &Path, strategy: Option<&str>, push: bool) -> Result<SyncResult, String> {
     let _net = net_lock();
     let mk = |state: &str, message: String, conflicts: Vec<String>, pulled: bool| -> Result<SyncResult, String> {
         Ok(SyncResult {
@@ -987,7 +1052,7 @@ fn do_sync(root: &Path, strategy: Option<&str>) -> Result<SyncResult, String> {
     }
 
     let st = read_status(root)?;
-    let needs_push = st.upstream.is_none() || st.ahead > 0;
+    let needs_push = push && (st.upstream.is_none() || st.ahead > 0);
     if needs_push {
         let args: Vec<&str> = if st.upstream.is_none() {
             vec!["push", "-u", "origin", "HEAD"]
@@ -997,7 +1062,8 @@ fn do_sync(root: &Path, strategy: Option<&str>) -> Result<SyncResult, String> {
         let o = run_git(root, &args)?;
         if !o.ok {
             let err = format!("{}\n{}", o.stderr, o.stdout);
-            if err.contains("rejected") || err.contains("fetch first") {
+            // "[remote rejected]" is a refusal by the server (rules, missing rights), not newer commits.
+            if !err.contains("remote rejected") && (err.contains("rejected") || err.contains("fetch first")) {
                 return mk(
                     "error",
                     "Push abgelehnt: auf dem Server gibt es neuere Änderungen. Bitte erneut synchronisieren.".into(),
@@ -1012,10 +1078,10 @@ fn do_sync(root: &Path, strategy: Option<&str>) -> Result<SyncResult, String> {
 }
 
 #[tauri::command]
-async fn sync(root: String, strategy: Option<String>) -> Result<SyncResult, String> {
+async fn sync(root: String, strategy: Option<String>, push: Option<bool>) -> Result<SyncResult, String> {
     let r = PathBuf::from(root);
     let name = r.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let res = tauri::async_runtime::spawn_blocking(move || do_sync(&r, strategy.as_deref()))
+    let res = tauri::async_runtime::spawn_blocking(move || do_sync(&r, strategy.as_deref(), push.unwrap_or(true)))
         .await
         .map_err(|e| e.to_string())?;
     match &res {
@@ -1851,6 +1917,8 @@ fn main() {
             read_file,
             save_file,
             create_file,
+            create_files,
+            existing_paths,
             rename_file,
             delete_file,
             save_asset,
@@ -1980,6 +2048,63 @@ mod tests {
     }
 
     #[test]
+    fn creates_template_in_one_commit() {
+        use tauri::async_runtime::block_on;
+        let (dir, root) = test_repo("template");
+        fs::write(dir.join("README.md"), "meins").unwrap();
+        git(&dir, &["add", "-A"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "x"]).unwrap();
+        let f = |rel: &str| NewFile { rel: rel.into(), content: "neu\n".into() };
+        let made = block_on(create_files(root.clone(), vec![f("README.md"), f(".github/workflows/a.yml"), f("inventory/hosts.yml")], "Vorlage".into())).unwrap();
+        assert_eq!(made, [".github/workflows/a.yml", "inventory/hosts.yml"]);
+        assert_eq!(fs::read_to_string(dir.join("README.md")).unwrap(), "meins");
+        assert_eq!(git(&dir, &["rev-list", "--count", "HEAD"]).unwrap().trim(), "2");
+        assert_eq!(git(&dir, &["status", "--porcelain"]).unwrap(), "");
+        // Workflows show up without Ansible, other YAML does not.
+        assert_eq!(block_on(list_files(root.clone(), None)).unwrap(), [".github/workflows/a.yml", "README.md"]);
+        assert_eq!(block_on(existing_paths(root.clone(), vec!["README.md".into(), "x.md".into()])).unwrap(), ["README.md"]);
+        assert!(block_on(create_files(root.clone(), vec![f("README.md")], "x".into())).is_err());
+        assert!(block_on(create_files(root.clone(), vec![f("ok.md"), f("../x.md")], "x".into())).is_err());
+        assert!(!dir.join("ok.md").exists());
+        // A failing commit leaves nothing behind.
+        fs::write(dir.join(".git/hooks/pre-commit"), "#!/bin/sh\nexit 1\n").unwrap();
+        assert!(block_on(create_files(root.clone(), vec![f("rolle/tasks/main.yml")], "x".into())).is_err());
+        assert!(!dir.join("rolle").exists());
+        assert_eq!(git(&dir, &["status", "--porcelain"]).unwrap(), "");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn paused_push_still_pulls() {
+        let (dir, _) = test_repo("paused");
+        let bare = dir.with_extension("bare");
+        let other = dir.with_extension("other");
+        for d in [&bare, &other] { let _ = fs::remove_dir_all(d); }
+        let commit = |d: &Path, n: &str| {
+            fs::write(d.join(n), n).unwrap();
+            git(d, &["add", "-A"]).unwrap();
+            git(d, &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", n]).unwrap();
+        };
+        git(&dir, &["init", "-q", "--bare", &bare.to_string_lossy()]).unwrap();
+        commit(&dir, "a.md");
+        git(&dir, &["remote", "add", "origin", &bare.to_string_lossy()]).unwrap();
+        // A new branch is not uploaded either.
+        assert_eq!(do_sync(&dir, None, false).unwrap().state, "ok");
+        assert_eq!(git(&bare, &["branch", "--list"]).unwrap(), "");
+        assert_eq!(do_sync(&dir, None, true).unwrap().state, "ok");
+        git(&dir, &["clone", "-q", &bare.to_string_lossy(), &other.to_string_lossy()]).unwrap();
+        commit(&other, "b.md");
+        git(&other, &["push", "-q"]).unwrap();
+        commit(&dir, "c.md");
+        let r = do_sync(&dir, None, false).unwrap();
+        assert_eq!((r.state.as_str(), r.pulled, r.status.ahead), ("ok", true, 1));
+        assert!(dir.join("b.md").exists());
+        assert_eq!(git(&bare, &["rev-list", "--count", "--all"]).unwrap().trim(), "2");
+        assert_eq!(do_sync(&dir, None, true).unwrap().status.ahead, 0);
+        for d in [&dir, &bare, &other] { fs::remove_dir_all(d).unwrap(); }
+    }
+
+    #[test]
     fn moves_and_deletes_folders() {
         use tauri::async_runtime::block_on;
         let (dir, root) = test_repo("folders");
@@ -2066,7 +2191,7 @@ mod tests {
                 t.spawn(move || {
                     let f = format!("n{n}.md");
                     { let _l = repo_lock(); fs::write(dir.join(&f), "x").unwrap(); commit_paths(dir, &f, &[&f]).unwrap(); }
-                    let r = do_sync(dir, None).unwrap();
+                    let r = do_sync(dir, None, true).unwrap();
                     assert_eq!(r.state, "ok", "{}", r.message);
                     tauri::async_runtime::block_on(fetch(dir.to_string_lossy().to_string())).unwrap();
                 });

@@ -31,6 +31,7 @@ const COMMANDS = [
   { id: 'new', g: 'Datei', label: 'Neue Datei', keys: { ctrl: 1, k: 'n' }, show: 'Strg+N', when: needRepo, run: () => newFile() },
   { id: 'check-links', g: 'Datei', label: 'Links prüfen und reparieren', when: needRepo, run: () => checkLinks({ quiet: false }) },
   { id: 'new-folder', g: 'Datei', label: 'Neuer Ordner', keys: { ctrl: 1, shift: 1, k: 'n' }, show: 'Strg+Shift+N', when: needRepo, run: () => newFolder() },
+  { id: 'template', g: 'Datei', label: 'Aus Vorlage anlegen (Ansible, Workflow)', when: needRepo, run: () => newFromTemplate() },
   { id: 'quick-note', g: 'Datei', label: 'Schnellnotiz', keys: { ctrl: 1, alt: 1, k: 'n' }, show: 'Strg+Alt+N', when: needRepo, run: () => quickNote() },
   { id: 'rename', g: 'Datei', label: 'Datei umbenennen oder verschieben', keys: { c: 'F2' }, show: 'F2', when: needRepoFile, run: () => renameFile(state.current) },
   { id: 'delete', g: 'Datei', label: 'Datei löschen', when: needRepoFile, run: () => deleteFile(state.current) },
@@ -56,6 +57,7 @@ const COMMANDS = [
 
   // Git
   { id: 'sync', g: 'Git', label: 'Jetzt synchronisieren', keys: { ctrl: 1, shift: 1, k: 'g' }, show: 'Strg+Shift+G', when: needRepo, run: () => doSync() },
+  { id: 'push-pause', g: 'Git', label: 'Automatischen Push für dieses Repo aus/ein', when: () => needRepo() && !!state.status?.has_remote, run: () => { setPushPaused(!pushPaused()); toast(pushPaused() ? 'Automatischer Push ist aus' : 'Automatischer Push ist an'); } },
   { id: 'branch', g: 'Git', label: 'Branch-Menü', keys: { ctrl: 1, shift: 1, k: 'b' }, show: 'Strg+Shift+B', when: needRepo, run: () => $('#sb-branch').click() },
   { id: 'proposal', g: 'Git', label: 'Neuer Änderungsvorschlag', when: needRepo, run: () => newProposal() },
   { id: 'prs', g: 'Git', label: 'Vorschläge (Pull Requests)', keys: { ctrl: 1, alt: 1, k: 'p' }, show: 'Strg+Alt+P', when: needRepo, run: () => openPrPanel() },
@@ -239,10 +241,11 @@ $('#palette').addEventListener('mousedown', (e) => { if (e.target.id === 'palett
 async function createAndOpen(rel) {
   rel = normPath(rel.replace(/\\/g, '/'));
   if (!(await ensureProposalBranch())) return;
+  const guard = await guardWorkflowPush([rel]);
   try {
     await invoke('create_file', { root: state.root, rel, content: null });
-    await refreshFiles(); await openFile(rel); scheduleSync();
-  } catch (e) { toast(errText(e), 'error'); }
+    await refreshFiles(); await openFile(rel); scheduleSync(); guard.done();
+  } catch (e) { guard.undo(); toast(errText(e), 'error'); }
 }
 
 /* ------------------------------------------------------- quick note */

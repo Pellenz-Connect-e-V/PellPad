@@ -196,7 +196,7 @@ async function submitProposal() {
   const f = state.forge; const b = state.branches;
   if (!f.loggedIn) { toast('Bitte zuerst beim Server anmelden (Repo-Einstellungen).', 'error'); return openRepoSettings(); }
   if (!(await saveAll())) return;
-  await doSync({ reason: 'auto' });
+  await doSync({ reason: 'push' }); // also while the automatic push is paused
   if (state.sync.state !== 'ok') { toast('Der Branch konnte nicht hochgeladen werden. Ohne Push kein Vorschlag.', 'error'); return; }
   const title0 = b.current.replace(/^vorschlag\/[^-]+-/, '').replace(/[-_]/g, ' ').trim();
   const r = await modal({

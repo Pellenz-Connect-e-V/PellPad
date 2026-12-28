@@ -1,4 +1,4 @@
-// Bundled by build-cm.mjs into src/lib/cm.js (window.CM). Code editor for Ansible files.
+// Bundled by build-cm.mjs into src/lib/cm.js (window.CM). Code editor for Ansible and workflow files.
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection,
   Decoration, MatchDecorator, ViewPlugin, hoverTooltip } from '@codemirror/view';
 import { EditorState, Compartment, StateEffect, StateField } from '@codemirror/state';
@@ -67,7 +67,8 @@ function langFor(kind) {
 }
 
 /**
- * create(parent, { kind, doc, onChange, complete(ctx) -> CompletionResult, onCtrlClick(word, pos), hover(word) -> html })
+ * create(parent, { kind, doc, onChange, complete(ctx) -> CompletionResult, onCtrlClick(word, pos), hover(word) -> html,
+ *   renderOption(completion) -> node | null })
  */
 function create(parent, opts) {
   const lang = new Compartment();
@@ -85,7 +86,8 @@ function create(parent, opts) {
         bracketMatching(), closeBrackets(), highlightActiveLine(), highlightSelectionMatches(),
         indentUnit.of('  '), EditorState.tabSize.of(2),
         syntaxHighlighting(style),
-        autocompletion({ override: opts.complete ? [opts.complete] : [], icons: false, activateOnTyping: true }),
+        autocompletion({ override: opts.complete ? [opts.complete] : [], icons: false, activateOnTyping: true,
+          addToOptions: opts.renderOption ? [{ render: opts.renderOption, position: 10 }] : [], optionClass: (c) => (c.slash ? 'slash-option' : '') }),
         keymap.of([...closeBracketsKeymap, ...completionKeymap, ...defaultKeymap, ...searchKeymap.filter((k) => !['Mod-f', 'F3', 'Mod-g', 'Escape'].includes(k.key)), ...historyKeymap, ...foldKeymap, indentWithTab]),
         lang.of(langFor(kind)),
         ro.of([]), hitField,

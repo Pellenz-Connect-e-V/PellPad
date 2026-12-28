@@ -16,6 +16,7 @@ PellPad ist ein Markdown-Editor, der direkt mit Git arbeitet. Du schreibst wie i
 | Gemeinsam arbeiten, Branches und Pull Requests | [Zusammenarbeit](wiki/zusammenarbeit.md) |
 | Schneller mit der Tastatur | [Tastenkürzel](wiki/tastenkuerzel.md) |
 | Ansible-Repos bearbeiten | [Ansible](wiki/ansible.md) |
+| Vorlagen und GitHub-Workflows | [Vorlagen und Workflows](wiki/vorlagen-und-workflows.md) |
 | Farben, Verhalten und Updates | [Einstellungen und Updates](wiki/einstellungen.md) |
 
 ## Was liegt in diesem Repo?

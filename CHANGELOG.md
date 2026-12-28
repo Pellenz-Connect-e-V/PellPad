@@ -2,6 +2,22 @@
 
 Alle Änderungen an PellPad, die neueste Version zuerst. Der Abschnitt einer Version erscheint im Update-Dialog und nach dem Update unter „Was ist neu“.
 
+## [0.1.7] - 2026-12-28
+
+### Neu
+
+- GitHub-Workflows: Dateien unter `.github/workflows` stehen jetzt in jedem Repo im Dateibaum. Mit „/“ fügst du Auslöser, Jobs und fertige Schritte ein, hinter `uses:`, `runs-on:` und in `${{ }}` gibt es Vorschläge. Das gilt auch für Gitea und Forgejo.
+- „Aus Vorlage …“ im Plus-Menü legt Ordner und erste Dateien an: Ansible-Projekt, Ansible-Rolle oder Workflow. PellPad zeigt vorher alle Dateien und überschreibt nichts.
+- Automatischer Push lässt sich pro Repo pausieren. Beim ersten Workflow in einem Repo schaltet PellPad ihn selbst aus, damit nichts ungewollt startet. Änderungen anderer kommen weiterhin an.
+
+### Geändert
+
+- Das Menü mit „/“ ist nach Kategorien sortiert und sieht in Markdown, Ansible und Workflows gleich aus, mit Symbol, Beschreibung und Kurzbefehl. In Markdown zeigt es jetzt alle Befehle statt nur acht.
+
+### Behoben
+
+- Lehnt der Server einen Push ab, etwa wegen einer Schutzregel oder fehlender Rechte für Workflows, nennt PellPad den richtigen Grund statt „neuere Änderungen“.
+
 ## [0.1.6] - 2026-12-28
 
 ### Neu

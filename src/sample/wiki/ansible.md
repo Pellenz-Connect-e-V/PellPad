@@ -17,4 +17,6 @@ Enthält ein Repo Ansible-Dateien wie `ansible.cfg`, `inventory`, `roles` oder `
 - Tippe in einer leeren Zeile **/** und wähle zum Beispiel **/package**: PellPad fügt einen fertigen Task ein.
 - Hinter `hosts:` schlägt PellPad Gruppen und Hosts aus dem Inventory vor, in `{{ }}` die Variablen.
 
-Weiter: [Einstellungen und Updates](einstellungen.md)
+Ein neues Projekt oder eine neue Rolle legst du über **+ > Aus Vorlage …** an.
+
+Weiter: [Vorlagen und Workflows](vorlagen-und-workflows.md)
