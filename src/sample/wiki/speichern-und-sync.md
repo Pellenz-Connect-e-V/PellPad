@@ -13,6 +13,8 @@ Optional committet PellPad automatisch, wenn du eine Weile nicht tippst.
 1. **Sync-Status**: „Synchronisiert“, „Nicht hochgeladen“ oder „Offline“. Ein Klick synchronisiert sofort, also Pull und Push.
 2. **Verlauf**: jede gespeicherte Version der Datei. Wähle eine Version, um die Unterschiede zu sehen oder sie wiederherzustellen.
 
+Unten rechts steht, wer die Datei zuletzt geändert hat und wann. Ein Klick darauf öffnet ebenfalls den Verlauf.
+
 Mehrere Commits werden gesammelt und nach einer kurzen Pause gemeinsam hochgeladen. Wie lange PellPad wartet, stellst du unter **Einstellungen > Synchronisation** ein.
 
 ## Ohne Server

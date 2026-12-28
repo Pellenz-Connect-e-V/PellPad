@@ -482,11 +482,13 @@ async fn save_file(
     rel: String,
     content: String,
     message: Option<String>,
+    plain: Option<bool>, // a file outside of any repository: write it, no commit
 ) -> Result<SaveResult, String> {
     require_md(&rel)?;
     let p = safe_path(&root, &rel)?;
     let _lock = repo_lock();
     fs::write(&p, content.as_bytes()).map_err(|e| e.to_string())?;
+    if plain.unwrap_or(false) { return Ok(SaveResult { committed: false }); }
     let msg = message
         .filter(|m| !m.trim().is_empty())
         .unwrap_or_else(|| format!("Update {rel}"));
@@ -694,14 +696,15 @@ async fn locate_file(path: String) -> Result<Located, String> {
     let p = Path::new(&path);
     let dir = p.parent().ok_or("Ungültiger Pfad")?;
     let name = p.file_name().ok_or("Ungültiger Pfad")?.to_string_lossy().to_string();
-    let top = run_git(dir, &["rev-parse", "--show-toplevel"])?;
-    let prefix = run_git(dir, &["rev-parse", "--show-prefix"])?;
-    let root = if top.ok { Some(top.stdout.trim().replace('\\', "/")) } else { None };
-    Ok(Located { dir: dir.to_string_lossy().replace('\\', "/"), rel: format!("{}{}", prefix.stdout.trim_end_matches(['\r', '\n']), name), root })
+    // Without Git the file still opens, as one outside of any repository.
+    let ask = |arg: &str| run_git(dir, &["rev-parse", arg]).ok().filter(|o| o.ok).map(|o| o.stdout);
+    let root = ask("--show-toplevel").map(|s| s.trim().replace('\\', "/"));
+    let prefix = ask("--show-prefix").unwrap_or_default();
+    Ok(Located { dir: dir.to_string_lossy().replace('\\', "/"), rel: format!("{}{}", prefix.trim_end_matches(['\r', '\n']), name), root })
 }
 
 #[tauri::command]
-async fn save_asset(root: String, md_rel: String, name: String, data: Vec<u8>) -> Result<String, String> {
+async fn save_asset(root: String, md_rel: String, name: String, data: Vec<u8>, plain: Option<bool>) -> Result<String, String> {
     let md_dir = Path::new(&md_rel).parent().map(|p| p.to_path_buf()).unwrap_or_default();
     let clean: String = name
         .chars()
@@ -724,7 +727,9 @@ async fn save_asset(root: String, md_rel: String, name: String, data: Vec<u8>) -
     fs::create_dir_all(full.parent().unwrap()).map_err(|e| e.to_string())?;
     let _lock = repo_lock();
     fs::write(&full, &data).map_err(|e| e.to_string())?;
-    commit_paths(Path::new(&root), &format!("Bild {}", rel_in_md.1), &[&rel_in_md.1])?;
+    if !plain.unwrap_or(false) {
+        commit_paths(Path::new(&root), &format!("Bild {}", rel_in_md.1), &[&rel_in_md.1])?;
+    }
     Ok(rel_in_md.0)
 }
 
@@ -800,6 +805,24 @@ async fn file_history(root: String, rel: String) -> Result<Vec<LogEntry>, String
             })
         })
         .collect())
+}
+
+#[derive(Serialize)]
+struct LastChange {
+    time: i64,
+    author: String,
+    message: String,
+}
+
+/// Newest commit that touched the file, None if it has never been committed.
+#[tauri::command]
+async fn last_change(root: String, rel: String) -> Result<Option<LastChange>, String> {
+    safe_path(&root, &rel)?;
+    let args = ["log", "-n", "1", "--format=%ct%x1f%an%x1f%s", "--", &rel];
+    let out = git(Path::new(&root), &args).unwrap_or_default();
+    let p: Vec<&str> = out.trim_end().splitn(3, '\x1f').collect();
+    let [time, author, message] = p[..] else { return Ok(None) };
+    Ok(time.parse().ok().map(|time| LastChange { time, author: author.into(), message: message.into() }))
 }
 
 #[tauri::command]
@@ -1838,6 +1861,7 @@ fn main() {
             locate_file,
             search,
             file_history,
+            last_change,
             file_at,
             status,
             sync,
@@ -1933,7 +1957,11 @@ mod tests {
         commit_paths(&dir, "a", &["readme.md"]).unwrap();
         run("readme.md", "README.md").unwrap();
         assert_eq!(git(&dir, &["ls-tree", "--name-only", "HEAD"]).unwrap().trim(), "README.md");
+        let last = |f: &str| tauri::async_runtime::block_on(last_change(root.clone(), f.into())).unwrap();
+        let c = last("README.md").unwrap();
+        assert!(c.author == "T" && c.time > 0 && !c.message.is_empty());
         fs::write(dir.join("neu.md"), "b").unwrap();
+        assert!(last("neu.md").is_none());
         run("neu.md", "alt.md").unwrap();
         assert_eq!(git(&dir, &["ls-tree", "--name-only", "HEAD"]).unwrap().trim(), "README.md\nalt.md");
         assert_eq!(git(&dir, &["status", "--porcelain"]).unwrap(), "");
@@ -2001,6 +2029,23 @@ mod tests {
         assert_eq!(l.rel, "Meine Notizen/über uns.md");
         assert!(file_arg(&["pellpad.exe".into(), "fehlt.md".into()], &dir).is_none());
         assert!(file_arg(&["pellpad.exe".into(), ".git/config".into()], &dir).is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn edits_file_outside_of_repo() {
+        let dir = std::env::temp_dir().join(format!("pellpad-single-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.txt"), "alt").unwrap();
+        let f = tauri::async_runtime::block_on(locate_file(dir.join("a.txt").to_string_lossy().to_string())).unwrap();
+        assert!(f.root.is_none());
+        assert_eq!(f.rel, "a.txt");
+        let r = tauri::async_runtime::block_on(save_file(f.dir.clone(), f.rel, "neu".into(), None, Some(true))).unwrap();
+        assert!(!r.committed);
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "neu");
+        let img = tauri::async_runtime::block_on(save_asset(f.dir, "a.md".into(), "b.png".into(), vec![1], Some(true))).unwrap();
+        assert!(dir.join(img).is_file());
+        assert!(!dir.join(".git").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 

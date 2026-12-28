@@ -10,12 +10,13 @@ const fmt = (name) => () => {
 };
 const needFile = () => !!state.current;
 const needMd = () => !!state.current && !state.plain;
-const needRepo = () => !!state.root;
+const needRepo = () => !!state.root && !state.single;
+const needRepoFile = () => needRepo() && needFile();
 
 const COMMANDS = [
   // Datei
   { id: 'save', g: 'Datei', label: 'Speichern (Commit)', keys: { ctrl: 1, k: 's' }, show: 'Strg+S', when: needFile, run: () => saveCurrent({ ask: !!state.settings.askCommitMessage }) },
-  { id: 'save-msg', g: 'Datei', label: 'Speichern mit eigener Nachricht', keys: { ctrl: 1, shift: 1, k: 's' }, show: 'Strg+Shift+S', when: needFile, run: () => saveCurrent({ ask: !state.settings.askCommitMessage }) },
+  { id: 'save-msg', g: 'Datei', label: 'Speichern mit eigener Nachricht', keys: { ctrl: 1, shift: 1, k: 's' }, show: 'Strg+Shift+S', when: needRepoFile, run: () => saveCurrent({ ask: !state.settings.askCommitMessage }) },
   { id: 'quick-open', g: 'Datei', label: 'Datei öffnen', keys: { ctrl: 1, k: 'p' }, show: 'Strg+P', when: needRepo, run: () => openPalette('') },
   { id: 'prev-file', g: 'Datei', label: 'Zur vorherigen Datei', keys: { ctrl: 1, c: 'Tab' }, show: 'Strg+Tab', when: () => !!state.prevFile, run: () => openFile(state.prevFile) },
   { id: 'next-tab', g: 'Datei', label: 'Nächster Tab', keys: { ctrl: 1, c: 'PageDown' }, show: 'Strg+Bild↓', when: () => state.tabs.length > 1, run: () => stepTab(1) },
@@ -31,9 +32,9 @@ const COMMANDS = [
   { id: 'check-links', g: 'Datei', label: 'Links prüfen und reparieren', when: needRepo, run: () => checkLinks({ quiet: false }) },
   { id: 'new-folder', g: 'Datei', label: 'Neuer Ordner', keys: { ctrl: 1, shift: 1, k: 'n' }, show: 'Strg+Shift+N', when: needRepo, run: () => newFolder() },
   { id: 'quick-note', g: 'Datei', label: 'Schnellnotiz', keys: { ctrl: 1, alt: 1, k: 'n' }, show: 'Strg+Alt+N', when: needRepo, run: () => quickNote() },
-  { id: 'rename', g: 'Datei', label: 'Datei umbenennen oder verschieben', keys: { c: 'F2' }, show: 'F2', when: needFile, run: () => renameFile(state.current) },
-  { id: 'delete', g: 'Datei', label: 'Datei löschen', when: needFile, run: () => deleteFile(state.current) },
-  { id: 'history', g: 'Datei', label: 'Verlauf der Datei', keys: { ctrl: 1, shift: 1, k: 'h' }, show: 'Strg+Shift+H', when: needFile, run: () => $('#sb-history').click() },
+  { id: 'rename', g: 'Datei', label: 'Datei umbenennen oder verschieben', keys: { c: 'F2' }, show: 'F2', when: needRepoFile, run: () => renameFile(state.current) },
+  { id: 'delete', g: 'Datei', label: 'Datei löschen', when: needRepoFile, run: () => deleteFile(state.current) },
+  { id: 'history', g: 'Datei', label: 'Verlauf der Datei', keys: { ctrl: 1, shift: 1, k: 'h' }, show: 'Strg+Shift+H', when: needRepoFile, run: () => $('#view-history').click() },
   { id: 'reveal', g: 'Datei', label: 'Im Explorer zeigen', when: needFile, run: () => T.opener.revealItemInDir(state.root + '/' + state.current) },
 
   // Ansicht

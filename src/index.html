@@ -45,16 +45,25 @@
       </div>
       <nav id="tree" tabindex="0"></nav>
       <div id="search-results" hidden></div>
+      <footer class="side-foot"><button id="btn-settings" title="Einstellungen (Strg+,)"><i data-icon="gear-six"></i>Einstellungen</button></footer>
       <div id="resizer"></div>
     </aside>
 
     <main id="main">
+      <header id="topbar" hidden>
+        <div id="tabs" role="tablist" hidden></div>
+        <div id="views" role="toolbar" aria-label="Ansichten">
+          <button id="view-xref" class="icon" title="Querverweise (Strg+Alt+X)" aria-label="Querverweise" aria-pressed="false" hidden><i data-icon="graph"></i></button>
+          <button id="view-outline" class="icon" title="Gliederung (Strg+Shift+O)" aria-label="Gliederung" aria-pressed="false"><i data-icon="list-bullets"></i></button>
+          <button id="view-history" class="icon" title="Verlauf (Strg+Shift+H)" aria-label="Verlauf" aria-pressed="false"><i data-icon="clock-counter-clockwise"></i></button>
+        </div>
+      </header>
+      <div id="main-row">
       <div id="empty-state">
         <i data-icon="file-text"></i>
         <p>Öffne eine Datei mit <kbd>Strg+P</kbd>, lege mit <kbd>Strg+N</kbd> eine neue an<br>oder schreib eine Schnellnotiz mit <kbd>Strg+Alt+N</kbd>.</p><p class="muted-keys">Alle Kürzel: <kbd>F1</kbd></p>
       </div>
       <div id="editor-col" hidden>
-        <div id="tabs" role="tablist" hidden></div>
         <div id="find" role="search" hidden>
           <div class="f-row">
             <input id="find-q" type="text" placeholder="Suchen" aria-label="Suchen" spellcheck="false" autocomplete="off">
@@ -110,18 +119,17 @@
         </header>
         <div id="prs-body"></div>
       </aside>
+      </div>
     </main>
 
     <footer id="statusbar">
+      <button id="sb-single" class="sb" title="Diese Datei liegt in keinem Repository"><i data-icon="file-text"></i>Einzelne Datei</button>
       <button id="sb-branch" class="sb" title="Branch"><i data-icon="git-branch"></i><span id="branch">-</span></button>
       <button id="sb-pr" class="sb" hidden></button>
       <button id="sb-sync" class="sb" title="Jetzt synchronisieren (Strg+Shift+G)"><i data-icon="cloud-check"></i><span id="sync-text">-</span></button>
       <span class="spacer"></span>
-      <span id="sb-file" class="sb muted"></span>
-      <span id="sb-words" class="sb muted"></span>
-      <button id="sb-xref" class="sb" title="Querverweise (Strg+Alt+X)" hidden><i data-icon="graph"></i>Querverweise</button>
-      <button id="sb-outline" class="sb" title="Gliederung (Strg+Shift+O)"><i data-icon="list-bullets"></i>Gliederung</button>
-      <button id="sb-history" class="sb" title="Verlauf (Strg+Shift+H)"><i data-icon="clock-counter-clockwise"></i>Verlauf</button>
+      <button id="sb-last" class="sb muted" hidden></button>
+      <button id="sb-words" class="sb muted"></button>
       <button id="sb-update" class="sb upd" title="Update verfügbar" hidden><i data-icon="cloud-arrow-down"></i><span id="sb-update-label">Update</span></button>
       <button id="sb-settings" class="sb icon" title="Einstellungen (Strg+,)"><i data-icon="gear-six"></i></button>
     </footer>
@@ -166,7 +174,10 @@
   <script src="lib/cm.js"></script>
   <script src="forge.js"></script>
   <script src="app.js"></script>
+  <script src="status.js"></script>
   <script src="tabs.js"></script>
+  <script src="views.js"></script>
+  <script src="single.js"></script>
   <script src="find.js"></script>
   <script src="review.js"></script>
   <script src="git.js"></script>

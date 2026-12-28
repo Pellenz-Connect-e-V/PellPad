@@ -324,7 +324,7 @@ $('#xref-body').addEventListener('click', (e) => {
   const c = e.target.closest('[data-word]');
   if (c) { const d = describe(c.dataset.word); if (d?.target) gotoLoc(d.target); }
 });
-$('#sb-xref').onclick = () => toggleXref();
+$('#view-xref').onclick = () => toggleXref();
 
 /* --------------------------------------------------- completions */
 

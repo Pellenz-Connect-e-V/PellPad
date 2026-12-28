@@ -20,6 +20,14 @@
   WriteRegStr HKCU "Software\Classes\PellPad.Markdown\shell\open\command" "" '"$INSTDIR\pellpad.exe" "%1"'
   !insertmacro PELLPAD_REGISTER_EXT ".md"
   !insertmacro PELLPAD_REGISTER_EXT ".markdown"
+  ; "New" menu of the Explorer: an empty .md file. An entry of another program stays as it is.
+  ClearErrors
+  EnumRegValue $0 HKCR ".md\ShellNew" 0
+  ${If} ${Errors}
+  ${OrIf} $0 == ""
+    WriteRegStr HKCU "Software\Classes\.md\ShellNew" "NullFile" ""
+    WriteRegStr HKCU "Software\Classes\.md\ShellNew" "PellPad" "1" ; marks it as ours for the uninstaller
+  ${EndIf}
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 !macro PELLPAD_UNREGISTER_EXT EXT
@@ -54,6 +62,10 @@
   RMDir /r "$LOCALAPPDATA\PellPad\git"
   !insertmacro PELLPAD_UNREGISTER_EXT ".md"
   !insertmacro PELLPAD_UNREGISTER_EXT ".markdown"
+  ReadRegStr $0 HKCU "Software\Classes\.md\ShellNew" "PellPad"
+  ${If} $0 == "1"
+    DeleteRegKey HKCU "Software\Classes\.md\ShellNew"
+  ${EndIf}
   DeleteRegKey HKCU "Software\Classes\PellPad.Markdown"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend

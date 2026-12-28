@@ -2,6 +2,21 @@
 
 Alle Änderungen an PellPad, die neueste Version zuerst. Der Abschnitt einer Version erscheint im Update-Dialog und nach dem Update unter „Was ist neu“.
 
+## [0.1.6] - 2026-12-28
+
+### Neu
+
+- Einzelne `.md`- und `.txt`-Dateien außerhalb eines Repositorys öffnen sich direkt, ohne Nachfrage. Strg+S speichert sie ganz normal, ohne Commit.
+- Die Statusleiste zeigt, wer die offene Datei zuletzt geändert hat und wann. Ein Klick öffnet den Verlauf.
+- Ist Text markiert, zählt die Statusleiste die Auswahl mit, zum Beispiel „24 von 173 Wörtern“.
+- Ein Klick auf die Wortzahl zeigt Zeichen, Absätze, Überschriften und Lesezeit.
+- Im Explorer steht unter „Neu“ ein Eintrag für eine leere Markdown-Datei. Wie er heißt, bestimmt das Standardprogramm für `.md`, bei PellPad „Markdown-Datei“.
+
+### Geändert
+
+- Aufgeräumter Aufbau: Gliederung, Verlauf und Querverweise sind Symbole rechts in der Tab-Zeile, es ist immer nur eine Ansicht offen. Die Einstellungen stehen unten in der Seitenleiste, der Dateiname nicht mehr in der Statusleiste.
+- Die Wortzahl zählt nur noch lesbaren Text, ohne Linkadressen und Markdown-Zeichen. „E-Mail“ ist jetzt ein Wort.
+
 ## [0.1.5] - 2026-12-21
 
 ### Neu

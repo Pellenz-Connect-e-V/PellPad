@@ -18,11 +18,11 @@ function stashCurrent() {
   clearTimeout(state.autoCommitTimer);
   t.scroll = editorScroller()?.scrollTop || 0;
   t.buf = state.dirty ? { value: editorValue(), diskText: state.diskText, baseline: state.baseline } : null;
-  if (t.buf && state.settings.autoCommit > 0) setTimeout(() => saveFile(t.rel, { quiet: true }), 0);
+  if (t.buf && state.settings.autoCommit > 0 && !state.single) setTimeout(() => saveFile(t.rel, { quiet: true }), 0);
 }
 
 function rememberTabs() {
-  if (!state.root) return;
+  if (!state.root || state.single) return;
   (state.settings.tabs ||= {})[state.root] = state.tabs.map((t) => t.rel).slice(0, 30);
   persist();
 }
@@ -35,7 +35,7 @@ function renderTabs() {
     const twin = names.indexOf(names[i]) !== names.lastIndexOf(names[i]);
     const dir = twin ? basename(dirname(t.rel)) || basename(state.root || '') : '';
     const on = t.rel === state.current;
-    return `<div class="tab${on ? ' active' : ''}${isDirty(t.rel) ? ' dirty' : ''}" role="tab" aria-selected="${on}" data-tab="${esc(t.rel)}" title="${esc(t.rel)}"><span class="t-name">${esc(basename(t.rel).replace(/\.(md|markdown)$/i, ''))}</span>${dir ? `<small>${esc(dir)}</small>` : ''}<button type="button" class="t-close" tabindex="-1" title="Schließen">${icon('x')}</button></div>`;
+    return `<div class="tab${on ? ' active' : ''}${isDirty(t.rel) ? ' dirty' : ''}" role="tab" aria-selected="${on}" data-tab="${esc(t.rel)}" title="${esc(t.rel)}${isDirty(t.rel) ? '\nUngespeicherte Änderungen. ' + (state.single ? 'Strg+S speichert.' : 'Strg+S legt einen Commit an.') : ''}"><span class="t-name">${esc(basename(t.rel).replace(/\.(md|markdown)$/i, ''))}</span>${dir ? `<small>${esc(dir)}</small>` : ''}<button type="button" class="t-close" tabindex="-1" title="Schließen">${icon('x')}</button></div>`;
   }).join('');
   bar.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
@@ -54,6 +54,7 @@ async function closeTab(rel, { force = false } = {}) {
     if (!state.current) { showEditor(false); closeHistory(); renderTree(); }
   }
   rememberTabs(); renderTitle();
+  if (state.single && !state.current) await leaveSingle();
   return true;
 }
 
@@ -86,7 +87,7 @@ async function refreshTabs(where) {
     if (text === null && !t.buf) await closeTab(t.rel, { force: true });
     else if (text !== null && t.buf && text !== t.buf.diskText) {
       t.buf.diskText = text;
-      if (where) toast(`„${basename(t.rel)}“ wurde ${where} geändert. Deine ungespeicherten Änderungen im Tab bleiben. Beim Speichern gewinnt deine Version, die andere bleibt im Verlauf.`, '', 9000);
+      if (where) toast(`„${basename(t.rel)}“ wurde ${where} geändert. Deine ungespeicherten Änderungen im Tab bleiben. Beim Speichern gewinnt deine Version${state.single ? '' : ', die andere bleibt im Verlauf'}.`, '', 9000);
     }
   }
   renderTabs();
@@ -106,7 +107,7 @@ $('#tabs').addEventListener('contextmenu', (e) => {
     ['Schließen', () => closeTab(rel), '', 'Strg+W', 'x'],
     ...(state.tabs.length > 1 ? [['Andere schließen', () => closeOtherTabs(rel), '', '', 'x-circle'], ['Alle schließen', () => closeOtherTabs(null), '', '', 'x-circle']] : []),
     null,
-    ['Umbenennen oder verschieben', () => renameFile(rel), '', '', 'pencil-simple'],
+    ...(state.single ? [] : [['Umbenennen oder verschieben', () => renameFile(rel), '', '', 'pencil-simple']]),
     ['Im Explorer zeigen', () => T.opener.revealItemInDir(state.root + '/' + rel), '', '', 'arrow-square-out'],
   ]);
 });
@@ -231,13 +232,9 @@ function toastAction(msg, label, fn) {
 
 async function openExternal(path) {
   try {
-    let f = await invoke('locate_file', { path });
-    if (!f.root) { // offers to set the folder up as a repository
-      await openRepo(f.dir);
-      f = await invoke('locate_file', { path });
-      if (!f.root) return;
-    }
-    if (f.root !== state.root) await openRepo(f.root);
+    const f = await invoke('locate_file', { path });
+    if (!f.root) { await openSingle(f.dir, f.rel); return; }
+    if (f.root !== state.root || state.single) await openRepo(f.root);
     if (f.root === state.root) await openFile(f.rel);
   } catch (e) { toast(errText(e), 'error'); }
 }

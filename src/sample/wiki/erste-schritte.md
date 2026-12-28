@@ -13,6 +13,10 @@
 
 Klick oben links auf den Repo-Namen. Dort öffnest du einen Ordner, klonst ein Repo von GitHub, GitLab oder deinem eigenen Server oder machst einen normalen Ordner zum Git-Repo.
 
+## Nur eine Datei bearbeiten
+
+Öffnest du aus dem Explorer eine `.md`- oder `.txt`-Datei, die in keinem Repo liegt, bearbeitest du sie wie in jedem Editor. **Strg+S** speichert sie, Commits und Verlauf gibt es dabei nicht. Schließt du die Datei, ist dein letztes Repo wieder da.
+
 ## Weiter
 
 [Schreiben](schreiben.md) erklärt Slash-Befehle, Tabellen und Bilder.

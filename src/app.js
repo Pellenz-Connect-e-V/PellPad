@@ -36,6 +36,7 @@ hydrateIcons();
 const state = {
   settings: { ...DEFAULTS },
   root: null,
+  single: false,            // files outside of any repository, see single.js
   files: [],
   uncommitted: new Set(),
   openFolders: new Set(),
@@ -164,8 +165,8 @@ async function guardDirty(action = 'fortfahren', only = null) {
   if (!list.length) return true;
   const r = await modal({
     title: 'Ungespeicherte Änderungen',
-    body: list.length === 1 ? `<p>${esc(basename(list[0]))} hat Änderungen, die noch nicht committet sind.</p>`
-      : `<p>${list.length} Dateien haben Änderungen, die noch nicht committet sind:</p><ul>${list.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>`,
+    body: list.length === 1 ? `<p>${esc(basename(list[0]))} hat Änderungen, die noch nicht ${state.single ? 'gespeichert' : 'committet'} sind.</p>`
+      : `<p>${list.length} Dateien haben Änderungen, die noch nicht ${state.single ? 'gespeichert' : 'committet'} sind:</p><ul>${list.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>`,
     ok: 'Speichern & ' + action,
     cancel: 'Abbrechen',
     onOpen: (form) => {
@@ -361,12 +362,13 @@ function applySpellcheck() {
 
 function toggleOutline(force) {
   const on = force ?? !state.settings.outline;
+  if (on) closePanels();
   state.settings.outline = on; persist();
   try {
     vditor.vditor.options.outline.enable = on;
     vditor.vditor.outline.toggle(vditor.vditor, on);
   } catch (e) { console.warn(e); }
-  $('#sb-outline').classList.toggle('on', on);
+  renderViews();
 }
 
 function editorValue() {
@@ -395,18 +397,10 @@ function onInput() {
   if (dirty !== state.dirty) { state.dirty = dirty; renderTitle(); }
   updateWords(); findRefresh();
   clearTimeout(state.autoCommitTimer);
-  if (dirty && state.settings.autoCommit > 0) {
+  if (dirty && state.settings.autoCommit > 0 && !state.single) {
     state.autoCommitTimer = setTimeout(() => saveCurrent({ quiet: true }), state.settings.autoCommit * 1000);
   }
 }
-
-const updateWords = debounce(() => {
-  if (!vditor || !state.current) { $('#sb-words').textContent = ''; return; }
-  if (state.code) { $('#sb-words').textContent = `${{ yaml: 'YAML', jinja: 'Jinja', ini: 'INI' }[state.code]} · ${editorValue().split('\n').length} Zeilen`; return; }
-  const text = state.plain ? editorValue() : vditor.getValue().replace(/[#>*_`~\-[\]()!|]/g, ' ');
-  const n = (text.match(/\S+/g) || []).length;
-  $('#sb-words').textContent = `${n.toLocaleString('de-DE')} Wörter`;
-}, 250);
 
 async function uploadImages(files) {
   if (!state.current) return 'Keine Datei geöffnet';
@@ -414,7 +408,7 @@ async function uploadImages(files) {
     try {
       const data = Array.from(new Uint8Array(await f.arrayBuffer()));
       const name = f.name && f.name !== 'image.png' ? f.name : `bild-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`;
-      const rel = await invoke('save_asset', { root: state.root, mdRel: state.current, name, data });
+      const rel = await invoke('save_asset', { root: state.root, mdRel: state.current, name, data, plain: state.single });
       vditor.insertValue(`![${name.replace(/\.[^.]+$/, '')}](${rel})`);
       scheduleSync();
     } catch (e) { toast('Bild konnte nicht gespeichert werden:\n' + errText(e), 'error'); }
@@ -441,7 +435,7 @@ async function openRepo(path, { silent = false } = {}) {
     persist();
     return;
   }
-  state.root = root;
+  state.root = root; setSingle(false);
   state.current = null; state.dirty = false; state.openFolders = new Set(); state.prevFile = null; state.recentFiles = [];
   state.settings.recent = [{ path: root, name: basename(root) }, ...state.settings.recent.filter((r) => r.path !== root)].slice(0, 12);
   state.settings.lastRepo = root;
@@ -472,7 +466,7 @@ async function openRepo(path, { silent = false } = {}) {
 }
 
 async function refreshFiles() {
-  if (!state.root) return;
+  if (!state.root || state.single) return;
   try {
     const [files, st] = await Promise.all([
       invoke('list_files', { root: state.root, ansible: !!state.ansible }),
@@ -490,7 +484,7 @@ function applyStatus(st) {
   state.status = st;
   state.uncommitted = new Set(st.uncommitted);
   $('#branch').textContent = state.branches?.current || st.branch || '-';
-  renderSync();
+  renderSync(); updateLast();
 }
 
 function buildTree(files) {
@@ -609,14 +603,14 @@ async function openFile(rel, { line = null } = {}) {
   loadIntoEditor(buf ? buf.value : text);
   if (buf) { state.diskText = buf.diskText; state.baseline = buf.baseline; state.dirty = true; }
   if (tab.scroll && !line) { editorScroller().scrollTop = tab.scroll; requestAnimationFrame(() => { if (state.current === rel) editorScroller().scrollTop = tab.scroll; }); }
-  state.settings.lastFile[state.root] = rel;
+  if (!state.single) state.settings.lastFile[state.root] = rel;
   rememberTabs();
   renderTree();
   renderTitle();
   if (!$('#history').hidden) openHistory();
   if (typeof renderXref === 'function') renderXref();
-  $('#sb-xref').hidden = !(state.ansible && state.code);
-  $('#sb-outline').hidden = !!(state.code || state.plain);
+  $('#view-xref').hidden = !(state.ansible && state.code);
+  $('#view-outline').hidden = !!(state.code || state.plain);
   if (line) jumpToLine(line);
   else focusEditor();
 }
@@ -720,19 +714,19 @@ async function saveFile(rel, { ask: askMsg = false, quiet = false } = {}) {
     settle(content);
     return true;
   }
-  if (!(await ensureProposalBranch())) return false;
-  if (askMsg) {
+  if (!state.single && !(await ensureProposalBranch())) return false;
+  if (askMsg && !state.single) {
     message = await promptText('Commit', 'Was hast du geändert?', `Update ${basename(rel)}`, 'Wird als Commit-Nachricht gespeichert.');
     if (message === null) return false;
   }
   try {
-    const r = await invoke('save_file', { root: state.root, rel, content, message });
+    const r = await invoke('save_file', { root: state.root, rel, content, message, plain: state.single });
     settle(content);
     document.dispatchEvent(new Event('pellpad:files'));
     if (r.committed) {
       if (!quiet) toast(`Committet: ${basename(rel)}`);
       scheduleSync();
-    }
+    } else if (state.single && !quiet) toast(`Gespeichert: ${basename(rel)}`);
     await refreshStatus();
     renderTree();
     return true;
@@ -811,16 +805,15 @@ async function deleteFile(rel) {
 
 function showEditor(on) {
   $('#editor-col').hidden = !on;
+  $('#topbar').hidden = !on;
   $('#empty-state').hidden = on;
   if (!on) { $('#sb-words').textContent = ''; }
 }
 
 function renderTitle() {
-  renderTabs();
+  renderTabs(); updateLast();
   const name = state.root ? basename(state.root) : '';
   const file = state.current ? state.current : '';
-  $('#sb-file').textContent = file ? (state.dirty ? '● ' : '') + file : '';
-  $('#sb-file').title = state.dirty ? 'Ungespeicherte Änderungen. Strg+S legt einen Commit an.' : '';
   const title = ['PellPad', name, file && (state.dirty ? '● ' : '') + basename(file)].filter(Boolean).join('  ·  ');
   document.title = title;
   T.window.getCurrentWindow().setTitle(title).catch(() => {});
@@ -829,10 +822,12 @@ function renderTitle() {
 /* -------------------------------------------------------------- git sync */
 
 async function refreshStatus() {
+  if (state.single) return;
   try { applyStatus(await invoke('status', { root: state.root })); } catch { /* ignore */ }
 }
 
 function scheduleSync(delaySec = state.settings.autoSyncDelay) {
+  if (state.single) return;
   clearTimeout(state.syncTimer);
   if (delaySec > 0) state.syncTimer = setTimeout(() => doSync({ reason: 'auto' }), delaySec * 1000);
   renderSync();
@@ -845,7 +840,7 @@ function startPeriodic() {
 }
 
 async function doSync({ reason = 'manual', strategy = null } = {}) {
-  if (!state.root || state.syncing) return;
+  if (!state.root || state.syncing || state.single) return;
   if (reason === 'manual' && !(await saveAll())) return;
   clearTimeout(state.syncTimer); clearTimeout(state.retryTimer);
   state.syncing = true; renderSync();
@@ -893,7 +888,7 @@ async function afterPull(where = 'auf dem Server') {
   const text = await invoke('read_file', { root: state.root, rel }).catch(() => null);
   if (text === null || rel !== state.current || text === state.diskText) return;
   if (state.dirty) {
-    toast(`„${basename(state.current)}“ wurde ${where} geändert. Deine ungespeicherten Änderungen bleiben im Editor. Beim Speichern gewinnt deine Version, die andere bleibt im Verlauf.`, '', 9000);
+    toast(`„${basename(state.current)}“ wurde ${where} geändert. Deine ungespeicherten Änderungen bleiben im Editor. Beim Speichern gewinnt deine Version${state.single ? '' : ', die andere bleibt im Verlauf'}.`, '', 9000);
     state.diskText = text;
   } else {
     loadIntoEditor(text);
@@ -1055,7 +1050,7 @@ $('#history-restore').onclick = () => {
   toast('Alte Version eingesetzt. Mit Strg+S als neuen Commit speichern.');
 };
 $('#history-close').onclick = closeHistory;
-$('#sb-history').onclick = () => ($('#history').hidden ? openHistory() : closeHistory());
+$('#view-history').onclick = () => ($('#history').hidden ? openHistory() : closeHistory());
 
 /* ---------------------------------------------------------------- search */
 
@@ -1124,7 +1119,7 @@ $('#repo-switch').onclick = (e) => {
 
 async function closeRepo() {
   if (!(await guardDirty('schließen'))) return;
-  state.root = null; state.current = null; state.dirty = false; state.tabs = [];
+  state.root = null; setSingle(false); state.current = null; state.dirty = false; state.tabs = [];
   invoke('watch_repo', { root: null }).catch(() => {});
   clearInterval(state.periodicTimer); clearTimeout(state.syncTimer); clearTimeout(state.retryTimer);
   state.settings.lastRepo = null; persist();
@@ -1154,8 +1149,8 @@ async function cloneRepo() {
   } catch (e) { toast('Klonen fehlgeschlagen:\n' + errText(e), 'error'); }
 }
 
-$('#sb-outline').onclick = () => toggleOutline();
-$('#sb-settings').onclick = () => openSettings();
+$('#view-outline').onclick = () => toggleOutline();
+$('#btn-settings').onclick = $('#sb-settings').onclick = () => openSettings();
 $('#sb-sync').onclick = () => (!state.status?.has_remote ? openGitManager()
   : ['auth', 'error'].includes(state.sync.state) && !state.syncing ? showSyncError()
   : state.sync.state === 'conflict' && $('#conflict').hidden ? showConflict(conflictFiles) : doSync());
@@ -1193,7 +1188,7 @@ document.addEventListener('click', (e) => {
   target = target.split('#')[0];
   try { target = decodeURI(target); } catch { /* a lone % is part of the name */ }
   const rel = normPath((dirname(state.current || '') ? dirname(state.current) + '/' : '') + target);
-  if (state.files.includes(rel)) openFile(rel);
+  if (state.files.includes(rel) || (state.single && /\.(md|markdown|txt)$/i.test(rel))) openFile(rel);
   else toast(`Link-Ziel nicht gefunden: ${target}`);
 }, true);
 
@@ -1229,7 +1224,7 @@ const linksDismissed = new Set(); // "Nicht jetzt" counts until PellPad is resta
 const linkKey = (f) => [state.root, f.file, f.old, f.new].join('|');
 let linkTimer = 0;
 async function checkLinks({ quiet = true } = {}) {
-  if (!state.root) return;
+  if (!state.root || state.single) return;
   let fixes = await invoke('broken_links', { root: state.root }).catch(() => []);
   fixes = fixes.filter((f) => !isDirty(f.file));
   if (quiet) fixes = fixes.filter((f) => !linksDismissed.has(linkKey(f)));
@@ -1272,7 +1267,7 @@ window.__TAURI__.event.listen('repo-changed', () => onDiskChange());
    (or the optional auto-commit). Re-check remote when the window regains focus. */
 window.addEventListener('focus', debounce(() => {
   onDiskChange();
-  if (state.root && !state.syncing) invoke('fetch', { root: state.root }).then(applyStatus).catch(() => {});
+  if (state.root && !state.syncing && !state.single) invoke('fetch', { root: state.root }).then(applyStatus).catch(() => {});
 }, 1000));
 
 /* --------------------------------------------------------------- startup */
@@ -1281,9 +1276,9 @@ window.addEventListener('focus', debounce(() => {
   await loadSettings();
   document.documentElement.style.setProperty('--side-w', (state.settings.sideWidth || 260) + 'px');
   initEditor();
-  $("#sb-outline").classList.toggle("on", !!state.settings.outline);
   renderRecent();
   await state.editorReady;
+  renderViews();
   const external = await invoke('startup_file').catch(() => null); // double click in the Explorer
   if (external) await openExternal(external);
   if (!state.root && state.settings.lastRepo) await openRepo(state.settings.lastRepo, { silent: true });

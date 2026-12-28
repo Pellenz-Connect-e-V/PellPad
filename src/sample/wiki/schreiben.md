@@ -32,6 +32,10 @@ Tippe am Zeilenanfang **/** und wähle aus, was du einfügen willst: Überschrif
 
 Ziehe ein Bild in den Editor oder füge es mit Strg+V ein. PellPad legt es im Ordner `assets` neben der Datei ab und fügt den Link ein. Das Bild wird mit dem nächsten Commit gespeichert.
 
+## Wörter zählen
+
+Unten rechts steht die Wortzahl der Datei. Markierst du Text, zählt PellPad auch die Auswahl. Ein Klick auf die Zahl zeigt Zeichen, Absätze, Überschriften und Lesezeit.
+
 ## Textdateien
 
 Auch `.txt`-Dateien lassen sich öffnen und bearbeiten. Sie werden als reiner Text angezeigt.
