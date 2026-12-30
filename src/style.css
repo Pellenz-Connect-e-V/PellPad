@@ -785,3 +785,29 @@ body.dark .swatches span { background: var(--sw-d); }
 #tpl-files li em { font: 11.5px var(--font); }
 #modal-body #tpl-files p { margin: 0; }
 @media (max-width: 720px) { .tpl-cols { grid-template-columns: 1fr; gap: 8px; } }
+
+/* ---------------------------------------------------------------- drawings (board.js) */
+#board { display: none; }
+#editor-wrap.board #editor, #editor-wrap.board #plain, #editor-wrap.board #code { display: none; }
+#editor-wrap.board #board { display: block; flex: 1; min-width: 0; height: 100%; }
+#board .excalidraw {
+  --ui-font: var(--font);
+  --color-primary: var(--accent); --color-primary-darker: var(--accent-hover); --color-primary-darkest: var(--accent-hover);
+  --color-primary-hover: var(--accent-hover); --color-primary-light: var(--accent-soft);
+  --color-surface-primary-container: var(--accent-soft); --color-on-primary-container: var(--accent);
+  --color-brand-hover: var(--accent-hover); --color-brand-active: var(--accent-hover); --color-selection: var(--accent);
+  --color-surface-low: var(--hover); --color-slider-track: var(--line);
+}
+#board .library-menu-browse-button { display: none; } /* opens a website that cannot hand anything back */
+#editor img[src*=".excalidraw"] { cursor: pointer; }
+.page-card { position: absolute; inset: 0; box-sizing: border-box; border: 1px solid var(--line); display: flex; flex-direction: column; overflow: hidden; background: var(--surface); color: var(--text); border-radius: inherit; }
+/* Same filter as Excalidraw's own dark mode. */
+body.dark #editor img[src*=".excalidraw"]:not(.photo), body.dark #history-preview img[src*=".excalidraw"]:not(.photo),
+body.dark .pc-body img[src*=".excalidraw"]:not(.photo), body.dark #history-preview > svg { filter: invert(93%) hue-rotate(180deg); }
+.page-card.probe { position: fixed; inset: auto; left: -9999px; top: 0; height: auto; }
+.pc-head { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); font: 600 13px var(--font); }
+.pc-head span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-body.vditor-reset { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px; font: 14px/1.6 var(--font); color: var(--text); background: none; user-select: text; }
+#history-preview > svg { display: block; width: 100%; height: auto; }
+#print.drawing svg { max-width: 100%; height: auto; }
+.tab > .i { width: 14px; height: 14px; flex: none; color: var(--muted); }

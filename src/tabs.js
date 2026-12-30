@@ -8,7 +8,7 @@ const isDirty = (rel) => (rel === state.current ? state.dirty : !!tabOf(rel)?.bu
 const dirtyFiles = () => [...new Set([...state.tabs.map((t) => t.rel), state.current])].filter((f) => f && isDirty(f));
 
 function editorScroller() {
-  return state.plain ? $('#plain') : state.code ? codeEditor().view.scrollDOM : document.querySelector('.vditor-ir pre.vditor-reset');
+  return state.board ? $('#board') : state.plain ? $('#plain') : state.code ? codeEditor().view.scrollDOM : document.querySelector('.vditor-ir pre.vditor-reset');
 }
 
 /** Remember text and position of the current file before another one takes the editor. */
@@ -35,7 +35,7 @@ function renderTabs() {
     const twin = names.indexOf(names[i]) !== names.lastIndexOf(names[i]);
     const dir = twin ? basename(dirname(t.rel)) || basename(state.root || '') : '';
     const on = t.rel === state.current;
-    return `<div class="tab${on ? ' active' : ''}${isDirty(t.rel) ? ' dirty' : ''}" role="tab" aria-selected="${on}" data-tab="${esc(t.rel)}" title="${esc(t.rel)}${isDirty(t.rel) ? '\nUngespeicherte Änderungen. ' + (state.single ? 'Strg+S speichert.' : 'Strg+S legt einen Commit an.') : ''}"><span class="t-name">${esc(basename(t.rel).replace(/\.(md|markdown)$/i, ''))}</span>${dir ? `<small>${esc(dir)}</small>` : ''}<button type="button" class="t-close" tabindex="-1" title="Schließen">${icon('x')}</button></div>`;
+    return `<div class="tab${on ? ' active' : ''}${isDirty(t.rel) ? ' dirty' : ''}" role="tab" aria-selected="${on}" data-tab="${esc(t.rel)}" title="${esc(t.rel)}${isDirty(t.rel) ? '\nUngespeicherte Änderungen. ' + (state.single ? 'Strg+S speichert.' : 'Strg+S legt einen Commit an.') : ''}">${isBoard(t.rel) ? icon('scribble-loop') : ''}<span class="t-name">${esc(shortName(t.rel).replace(/\.(md|markdown)$/i, ''))}</span>${dir ? `<small>${esc(dir)}</small>` : ''}<button type="button" class="t-close" tabindex="-1" title="Schließen">${icon('x')}</button></div>`;
   }).join('');
   bar.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
@@ -142,6 +142,7 @@ async function movePath(from, to, isDir, { undo = false } = {}) {
   diskBusy = true; // our own move must not look like a deletion from outside
   try {
     await invoke(isDir ? 'rename_folder' : 'rename_file', { root: state.root, from, to });
+    (moves[state.root] ||= []).push([from, to]);
     remapPaths(from, to, isDir);
     if (dirname(to)) dirname(to).split('/').reduce((acc, part) => { const p = acc ? acc + '/' + part : part; state.openFolders.add(p); return p; }, '');
     await refreshFiles(); rememberTabs(); renderTitle(); scheduleSync(); guard.done();
@@ -196,12 +197,15 @@ treeEl.addEventListener('dragstart', (e) => {
 });
 treeEl.addEventListener('dragend', () => { drag = null; clearDrop(); });
 let dropNow = null;
+/** A page dragged from the tree onto the open drawing becomes a card there. */
+const dropsOnBoard = (e) => !!drag && !drag.isDir && isPage(drag.path) && state.board && !!e.target.closest?.('#board');
 treeEl.addEventListener('dragleave', (e) => { if (!treeEl.contains(e.relatedTarget)) { dropNow = null; clearDrop(); } });
 document.addEventListener('dragover', (e) => {
   if (!drag) { // files from the Explorer: only the Markdown editor takes them (images)
-    if (e.dataTransfer?.types.includes('Files') && !e.target.closest?.('.vditor-ir')) { e.preventDefault(); e.dataTransfer.dropEffect = 'none'; }
+    if (e.dataTransfer?.types.includes('Files') && !e.target.closest?.('.vditor-ir, #board')) { e.preventDefault(); e.dataTransfer.dropEffect = 'none'; }
     return;
   }
+  if (dropsOnBoard(e)) { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'move'; return; }
   const dir = dropDir(e);
   if (dir === null) { dropNow = null; clearDrop(); return; }
   e.preventDefault(); e.dataTransfer.dropEffect = 'move';
@@ -213,8 +217,9 @@ document.addEventListener('dragover', (e) => {
   if (folder && !folder.classList.contains('open')) dragOpen = setTimeout(() => { state.openFolders.add(dir); folder.classList.add('open'); folder.nextElementSibling.hidden = false; }, 700);
 }, true);
 document.addEventListener('drop', (e) => {
-  if (!drag) { if (!e.target.closest?.('.vditor-ir')) e.preventDefault(); return; }
+  if (!drag) { if (!e.target.closest?.('.vditor-ir, #board')) e.preventDefault(); return; }
   e.preventDefault(); e.stopPropagation();
+  if (dropsOnBoard(e)) addCard(drag.path, { x: e.clientX, y: e.clientY });
   const dir = dropDir(e); const d = drag;
   drag = null; dropNow = null; clearDrop();
   if (dir !== null) movePath(d.path, (dir ? dir + '/' : '') + basename(d.path), d.isDir, { undo: true });

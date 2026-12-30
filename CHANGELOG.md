@@ -2,6 +2,15 @@
 
 Alle Änderungen an PellPad, die neueste Version zuerst. Der Abschnitt einer Version erscheint im Update-Dialog und nach dem Update unter „Was ist neu“.
 
+## [0.1.8] - 2026-12-30
+
+### Neu
+
+- Zeichnungen: „Neue Zeichnung“ im Plus-Menü öffnet eine freie Fläche für Skizzen und Pläne, mit Formen, Pfeilen, Stift, Text und Bildern. Strg+S speichert sie als Commit, der Verlauf zeigt ältere Stände. Grundlage ist Excalidraw, alles läuft ohne Internet.
+- Zeichnungen und Seiten verbinden: „/zeichnung“ fügt eine Zeichnung als Bild in die Seite ein, ein Doppelklick darauf öffnet sie. Umgekehrt legst du Seiten als Karten auf eine Zeichnung, über das Link-Symbol oben rechts oder mit der Maus aus dem Dateibaum.
+- Nach dem Umbenennen einer Datei oder eines Ordners schlägt PellPad vor, die Links darauf anzupassen. Bisher ging das nur beim Verschieben.
+- Vorhandene Dateien mit der Endung `.excalidraw` und `.excalidraw.svg` lassen sich öffnen und bearbeiten.
+
 ## [0.1.7] - 2026-12-28
 
 ### Neu

@@ -81,6 +81,7 @@ function textStats(src, markdown) {
 
 /** Selected text in the editor, '' if there is none. */
 function selectedText() {
+  if (state.board) return '';
   if (state.plain) { const t = $('#plain'); return t.value.slice(t.selectionStart, t.selectionEnd); }
   const sel = getSelection();
   const pre = document.querySelector('.vditor-ir pre.vditor-reset');
@@ -104,9 +105,10 @@ function renderWords() {
 const updateWords = debounce(() => {
   const btn = $('#sb-words');
   stats = null;
-  btn.disabled = !!state.code;
-  btn.title = state.code ? '' : 'Textstatistik';
+  btn.disabled = !!(state.code || state.board);
+  btn.title = btn.disabled ? '' : 'Textstatistik';
   if (!vditor || !state.current) btn.textContent = '';
+  else if (state.board) btn.textContent = 'Zeichnung';
   else if (state.code) btn.textContent = `${{ yaml: 'YAML', jinja: 'Jinja', ini: 'INI' }[state.code]} · ${editorValue().split('\n').length} Zeilen`;
   else { stats = textStats(editorValue(), !state.plain); renderWords(); }
   if (statsOpen()) stats ? showStats() : hideMenu();

@@ -212,6 +212,7 @@ function applyTheme() {
   const dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.body.classList.toggle('dark', dark);
   if (typeof applyAccent === 'function') applyAccent(dark);
+  boardView?.setDark(dark);
   if (vditor) vditor.setTheme(dark ? 'dark' : 'classic', dark ? 'dark' : 'light', dark ? 'github-dark' : 'github');
   return dark;
 }
@@ -265,7 +266,7 @@ function initEditor() {
         new MutationObserver(() => {
           pre.querySelectorAll('code, .vditor-ir__marker--pre, .vditor-ir__marker').forEach((el) => { el.spellcheck = false; });
           if (!pre.textContent.includes('\u2063')) return;
-          if (pre.textContent.includes('\u2063image')) { setTimeout(handleSlashImage, 0); return; }
+          if (/\u2063(image|board)/.test(pre.textContent)) { setTimeout(handleSlashImage, 0); return; }
           setTimeout(() => placeCaretAtMarker(pre), 0);
         }).observe(pre, { childList: true, subtree: true, characterData: true });
         resolve();
@@ -290,6 +291,7 @@ const SLASH = [
   ['linie', 'Trennlinie', 'Horizontale Linie', '---\n'],
   ['formel', 'Formel', 'Mathe mit KaTeX', '$$\nE = mc^2\n$$'],
   ['diagramm', 'Diagramm', 'Mermaid-Flussdiagramm', '```mermaid\ngraph LR\n  A[Start] --> B[Ziel]\n```'],
+  ['zeichnung', 'Zeichnung', 'Freie Fläche für Skizzen und Pläne', '\u2063board'],
   ['hinweis', 'Hinweis', 'Hervorgehobener Zitatblock', '> **Hinweis:** \u2063'],
   ['fussnote', 'Fußnote', 'Verweis mit Erklärung unten', '[^1]\n\n[^1]: \u2063'],
   ['inhalt', 'Inhaltsverzeichnis', 'Aus den Überschriften', '[toc]\n'],
@@ -306,15 +308,15 @@ function slashHints(key) {
   return slashHintList(slashItems('md', SLASH, key), ({ rest: [value] }) => (typeof value === 'function' ? value() : value));
 }
 
-/* The "Bild" command inserts a marker; replace it with a file picker. */
+/* "Bild" and "Zeichnung" insert a marker; replace it with a file picker or a dialog. */
 function handleSlashImage() {
   const pre = document.querySelector('.vditor-ir pre.vditor-reset');
-  if (!pre || !pre.textContent.includes('\u2063')) return false;
-  if (!pre.textContent.includes('\u2063image')) return false;
+  const kind = pre?.textContent.match(/\u2063(image|board)/)?.[1];
+  if (!kind) return false;
   const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) {
     const n = walker.currentNode;
-    const i = n.data.indexOf('\u2063image');
+    const i = n.data.indexOf('\u2063' + kind);
     if (i > -1) {
       n.data = n.data.slice(0, i) + n.data.slice(i + 6);
       const r = document.createRange(); r.setStart(n, i); r.collapse(true);
@@ -322,6 +324,7 @@ function handleSlashImage() {
       break;
     }
   }
+  if (kind === 'board') { insertBoard(); return true; }
   const input = document.createElement('input');
   input.type = 'file'; input.accept = 'image/*'; input.multiple = true;
   input.onchange = () => input.files.length && uploadImages([...input.files]);
@@ -369,6 +372,7 @@ function toggleOutline(force) {
 
 function editorValue() {
   if (state.plain) return $('#plain').value;
+  if (state.board) return boardEditor().get();
   if (state.code) return codeEditor().get();
   let v = vditor.getValue().replace(/\u2063/g, '').replace(/^(\s*(?:[-*+]|\d+[.)]) \[[ xX]\]) {2,}/gm, '$1 ');
   if (state.linkBase) v = v.split(state.linkBase).join('');
@@ -388,7 +392,7 @@ function setLinkBase() {
 
 function onInput() {
   if (!state.current) return;
-  if (!state.plain && !state.code && handleSlashImage()) return;
+  if (!state.plain && !state.code && !state.board && handleSlashImage()) return;
   const dirty = editorValue() !== state.baseline;
   if (dirty !== state.dirty) { state.dirty = dirty; renderTitle(); }
   updateWords(); findRefresh();
@@ -502,6 +506,7 @@ const ICON_FILE = icon('file-text');
 const ICON_CARET = icon('caret-right', 'caret');
 const ICON_PLUS = icon('plus');
 const ICON_CODE = icon('code-block');
+const ICON_BOARD = icon('scribble-loop');
 
 function renderTree() {
   const el = $('#tree');
@@ -521,7 +526,7 @@ function renderTree() {
       const active = f === state.current ? ' active' : '';
       const badge = state.remoteChanged?.has(f) ? '<span class="badge remote" title="Auf dem Server von jemand anderem geändert">neu</span>'
         : state.uncommitted.has(f) ? '<span class="badge" title="Geändert, aber noch nicht committet">M</span>' : '';
-      html.push(`<div class="node file${active}" data-file="${esc(f)}" draggable="true">${/\.(md|markdown|txt)$/i.test(f) ? ICON_FILE : ICON_CODE}<span class="name">${esc(basename(f).replace(/\.(md|markdown)$/i, ''))}</span>${badge}</div>`);
+      html.push(`<div class="node file${active}" data-file="${esc(f)}" draggable="true">${isBoard(f) ? ICON_BOARD : /\.(md|markdown|txt)$/i.test(f) ? ICON_FILE : ICON_CODE}<span class="name">${esc(shortName(f).replace(/\.(md|markdown)$/i, ''))}</span>${badge}</div>`);
     }
   };
   walk(tree);
@@ -558,6 +563,7 @@ $('#tree').addEventListener('contextmenu', (e) => {
     const dir = n?.dataset.dir || '';
     showMenu(e.clientX, e.clientY, [
       ['Neue Datei hier', () => newFile(dir), '', '', 'plus'],
+      ['Neue Zeichnung hier', () => newBoard(dir), '', '', 'scribble-loop'],
       ['Neuer Ordner hier', () => newFolder(dir), '', '', 'folder-simple'],
       ['Aus Vorlage …', () => newFromTemplate(dir), '', '', 'tree-structure'],
       ...(dir ? [['Im Explorer zeigen', () => T.opener.revealItemInDir(state.root + '/' + dir), '', '', 'arrow-square-out'],
@@ -583,6 +589,10 @@ async function openFile(rel, { line = null } = {}) {
     }
   }
   await state.editorReady;
+  if (isBoard(rel)) { // a broken file must not replace the open one
+    try { await loadBoardLib(); if (text !== null) boardLib.parse(text); }
+    catch (e) { toast(`„${basename(rel)}“ lässt sich nicht öffnen:\n` + errText(e), 'error'); return; }
+  }
   if (root !== state.root || rel === state.current) return;
   stashCurrent();
   let tab = tabOf(rel);
@@ -596,6 +606,7 @@ async function openFile(rel, { line = null } = {}) {
   state.current = rel;
   setEditorKind(rel);
   setLinkBase();
+  if (state.board && FIND.open) closeFind();
   showEditor(true);
   loadIntoEditor(buf ? buf.value : text);
   if (buf) { state.diskText = buf.diskText; state.baseline = buf.baseline; state.dirty = true; }
@@ -607,15 +618,21 @@ async function openFile(rel, { line = null } = {}) {
   if (!$('#history').hidden) openHistory();
   if (typeof renderXref === 'function') renderXref();
   $('#view-xref').hidden = !(state.ansible && state.code) || isCi(rel);
-  $('#view-outline').hidden = !!(state.code || state.plain);
+  $('#view-outline').hidden = !!(state.code || state.plain || state.board);
+  $('#view-pages').hidden = !state.board || state.single;
   if (line) jumpToLine(line);
   else focusEditor();
 }
 
 function loadIntoEditor(text) {
   if (state.plain) $('#plain').value = text;
-  else if (state.code) { state.code = codeKind(state.current, text); codeEditor().set(text, state.code); }
-  else vditor.setValue(text, true);
+  else if (state.board) {
+    let scene;
+    try { scene = boardLib.parse(text); }
+    catch (e) { toast(`„${basename(state.current)}“ lässt sich nicht lesen. Im Editor bleibt der letzte Stand.\n` + errText(e), 'error'); return; }
+    boardEditor().open(scene);
+  } else if (state.code) { state.code = codeKind(state.current, text); codeEditor().set(text, state.code); }
+  else { vditor.setValue(text, true); refreshBoardImages($('#editor')); }
   state.diskText = text;
   state.baseline = editorValue();
   state.dirty = false;
@@ -627,17 +644,20 @@ function loadIntoEditor(text) {
 
 /* .txt files get a plain text editor; Markdown files get Vditor. */
 function setEditorKind(rel) {
+  if (state.board && !isBoard(rel)) boardEditor().clear();
   state.plain = /\.txt$/i.test(rel);
+  state.board = isBoard(rel);
   state.code = codeKind(rel);
   $('#editor-wrap').classList.toggle('plain', state.plain);
   $('#editor-wrap').classList.toggle('code', !!state.code);
+  $('#editor-wrap').classList.toggle('board', state.board);
   $('#plain').spellcheck = !!state.settings.spellcheck;
 }
-function focusEditor() { state.plain ? $('#plain').focus() : state.code ? codeEditor().focus() : vditor.focus(); }
+function focusEditor() { state.board ? boardEditor().focus() : state.plain ? $('#plain').focus() : state.code ? codeEditor().focus() : vditor.focus(); }
 
 /* Ansible / YAML / Jinja / INI files use CodeMirror (src/lib/cm.js). */
 function codeKind(rel, text = '') {
-  if (!rel || /\.(md|markdown|txt)$/i.test(rel)) return null;
+  if (!rel || isBoard(rel) || /\.(md|markdown|txt)$/i.test(rel)) return null;
   if (/\.ya?ml$/i.test(rel)) return 'yaml';
   if (/\.j2$/i.test(rel)) return 'jinja';
   if (/\.(cfg|ini)$/i.test(rel)) return 'ini';
@@ -663,6 +683,7 @@ $('#plain').addEventListener('keydown', (e) => {
 });
 
 function jumpToLine(line) {
+  if (state.board) return;
   const lines = state.diskText.split('\n');
   if (state.code) { codeEditor().gotoLine(line); return; }
   if (state.plain) {
@@ -706,7 +727,13 @@ async function saveFile(rel, { ask: askMsg = false, quiet = false } = {}) {
   // Nothing edited: keep the file byte-for-byte (no reformatting churn).
   // Keep Windows line endings if the file had them (the editors work with \n).
   const crlf = diskText.includes('\r\n');
-  const content = value === baseline ? diskText : crlf ? value.replace(/\r?\n/g, '\r\n') : value;
+  let content;
+  try {
+    if (isBoard(rel) && /\.svg$/i.test(rel) && value === baseline && !quiet && hasCards(value)) { // the pages on it may have changed
+      const fresh = await boardFile(rel, value);
+      content = fresh === diskText.replace(/\r\n/g, '\n') ? diskText : fresh;
+    } else content = value === baseline ? diskText : isBoard(rel) ? await boardFile(rel, value) : crlf ? value.replace(/\r?\n/g, '\r\n') : value; }
+  catch (e) { toast('Speichern fehlgeschlagen:\n' + errText(e), 'error'); return false; }
   if (content === diskText && !state.uncommitted.has(rel)) {
     if (!quiet) toast('Keine Änderungen');
     settle(content);
@@ -743,6 +770,7 @@ async function newFile(dir = '') {
     'Ordner werden automatisch angelegt. Endung .txt ergibt eine reine Textdatei.');
   if (!rel) return;
   rel = normPath(rel.replace(/\\/g, '/'));
+  if (isBoard(rel)) { if (await createBoard(rel)) await openFile(rel); return; }
   if (!/\.(md|markdown|txt|ya?ml|j2|cfg|ini)$/i.test(rel) && !(state.ansible && /(^|\/)(hosts|inventor(y|ies)\/[^.]+)$/.test(rel))) rel += '.md';
   if (!(await ensureProposalBranch())) return;
   const guard = await guardWorkflowPush([rel]);
@@ -782,6 +810,7 @@ async function newFolder(dir = '') {
 function newMenu(x, y, dir = '') {
   showMenu(x, y, [
     ['Neue Datei', () => newFile(dir), '', dir ? '' : 'Strg+N', 'file-text'],
+    ['Neue Zeichnung', () => newBoard(dir), '', '', 'scribble-loop'],
     ['Neuer Ordner', () => newFolder(dir), '', '', 'folder-simple'],
     null,
     ['Aus Vorlage …', () => newFromTemplate(dir), '', '', 'tree-structure'],
@@ -792,7 +821,9 @@ async function renameFile(from) {
   let to = await promptText('Umbenennen / Verschieben', 'Neuer Pfad', from);
   if (!to || to === from) return;
   to = normPath(to.replace(/\\/g, '/'));
-  if (!/\.(md|markdown|txt|ya?ml|j2|cfg|ini)$/i.test(to)) to += '.md';
+  const ext = from.match(BOARD_EXT)?.[0]; // the two kinds of drawings have different contents
+  if (ext) to = to.replace(BOARD_EXT, '') + ext;
+  else if (!/\.(md|markdown|txt|ya?ml|j2|cfg|ini)$/i.test(to)) to += '.md';
   await movePath(from, to, false);
 }
 
@@ -890,7 +921,8 @@ async function afterPull(where = 'auf dem Server') {
   }
   const rel = state.current;
   const text = await invoke('read_file', { root: state.root, rel }).catch(() => null);
-  if (text === null || rel !== state.current || text === state.diskText) return;
+  if (text === null || rel !== state.current) return;
+  if (text === state.diskText) { if (vditor && !state.board && !state.code && !state.plain) refreshBoardImages($('#editor')); return; }
   if (state.dirty) {
     toast(`„${basename(state.current)}“ wurde ${where} geändert. Deine ungespeicherten Änderungen bleiben im Editor. Beim Speichern gewinnt deine Version${state.single ? '' : ', die andere bleibt im Verlauf'}.`, '', 9000);
     state.diskText = text;
@@ -1042,7 +1074,8 @@ $('#history-list').addEventListener('click', async (e) => {
     const dark = document.body.classList.contains('dark');
     const plainText = !!(state.plain || state.code);
     $('#history-preview').classList.toggle('raw', plainText);
-    if (plainText) $('#history-preview').textContent = text;
+    if (state.board) $('#history-preview').replaceChildren(await boardPicture(state.current, boardLib.parse(text)));
+    else if (plainText) $('#history-preview').textContent = text;
     else Vditor.preview($('#history-preview'), text, { cdn: CDN, mode: dark ? 'dark' : 'light', ...previewOpts(dark) });
   } catch (err) { toast(errText(err), 'error'); }
 });
@@ -1050,6 +1083,7 @@ $('#history-restore').onclick = () => {
   if (!state.historySel) return;
   const text = state.historySel.text.replace(/\r\n/g, '\n');
   if (state.plain) $('#plain').value = text;
+  else if (state.board) boardEditor().open(boardLib.parse(text));
   else if (state.code) codeEditor().set(text, state.code);
   else vditor.setValue(text, true);
   onInput();
@@ -1202,7 +1236,7 @@ document.addEventListener('click', (e) => {
   target = target.split('#')[0];
   try { target = decodeURI(target); } catch { /* a lone % is part of the name */ }
   const rel = normPath((dirname(state.current || '') ? dirname(state.current) + '/' : '') + target);
-  if (state.files.includes(rel) || (state.single && /\.(md|markdown|txt)$/i.test(rel))) openFile(rel);
+  if (state.files.includes(rel) || (state.single && (isBoard(rel) || /\.(md|markdown|txt)$/i.test(rel)))) openFile(rel);
   else toast(`Link-Ziel nicht gefunden: ${target}`);
 }, true);
 
@@ -1232,14 +1266,15 @@ T.window.getCurrentWindow().onCloseRequested(async (ev) => {
   if (await guardDirty('beenden')) T.window.getCurrentWindow().destroy();
 });
 
-/* Links that point nowhere after files were moved or renamed. The backend finds the file with
-   the same name elsewhere in the repo; the user picks which links to rewrite. */
+/* Links that point nowhere after files were moved or renamed. The backend knows the renames made
+   in PellPad (moves); otherwise it finds the file with the same name elsewhere in the repo. The user picks which links to rewrite. */
+const moves = {}; // repo -> [[from, to], ...] renamed in this session, oldest first
 const linksDismissed = new Set(); // "Nicht jetzt" counts until PellPad is restarted
 const linkKey = (f) => [state.root, f.file, f.old, f.new].join('|');
 let linkTimer = 0;
 async function checkLinks({ quiet = true } = {}) {
   if (!state.root || state.single) return;
-  let fixes = await invoke('broken_links', { root: state.root }).catch(() => []);
+  let fixes = await invoke('broken_links', { root: state.root, moves: moves[state.root] || [] }).catch(() => []);
   fixes = fixes.filter((f) => !isDirty(f.file));
   if (quiet) fixes = fixes.filter((f) => !linksDismissed.has(linkKey(f)));
   if (!fixes.length) { if (!quiet) toast('Alle Links zeigen auf vorhandene Dateien.'); return; }

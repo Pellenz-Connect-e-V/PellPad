@@ -54,6 +54,7 @@
         <div id="tabs" role="tablist" hidden></div>
         <div id="views" role="toolbar" aria-label="Ansichten">
           <button id="view-xref" class="icon" title="Querverweise (Strg+Alt+X)" aria-label="Querverweise" aria-pressed="false" hidden><i data-icon="graph"></i></button>
+          <button id="view-pages" class="icon" title="Mit Seiten verbinden" aria-label="Mit Seiten verbinden" hidden><i data-icon="link"></i></button>
           <button id="view-outline" class="icon" title="Gliederung (Strg+Shift+O)" aria-label="Gliederung" aria-pressed="false"><i data-icon="list-bullets"></i></button>
           <button id="view-history" class="icon" title="Verlauf (Strg+Shift+H)" aria-label="Verlauf" aria-pressed="false"><i data-icon="clock-counter-clockwise"></i></button>
         </div>
@@ -85,7 +86,7 @@
           <button id="incoming-load" class="primary">Laden</button>
           <button id="incoming-dismiss" class="icon" title="Ausblenden"><i data-icon="x"></i></button>
         </div>
-        <div id="editor-wrap"><div id="editor"></div><div id="plain-marks" aria-hidden="true" hidden></div><textarea id="plain" spellcheck="false" aria-label="Textdatei"></textarea><div id="code"></div></div>
+        <div id="editor-wrap"><div id="editor"></div><div id="plain-marks" aria-hidden="true" hidden></div><textarea id="plain" spellcheck="false" aria-label="Textdatei"></textarea><div id="code"></div><div id="board"></div></div>
       </div>
 
       <aside id="history" hidden>
@@ -175,6 +176,7 @@
   <script src="forge.js"></script>
   <script src="slash.js"></script>
   <script src="app.js"></script>
+  <script src="board.js"></script>
   <script src="status.js"></script>
   <script src="tabs.js"></script>
   <script src="views.js"></script>

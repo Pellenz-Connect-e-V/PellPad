@@ -190,6 +190,12 @@ fn is_md(p: &str) -> bool {
     l.ends_with(".md") || l.ends_with(".markdown") || l.ends_with(".txt")
 }
 
+/// Excalidraw drawings: JSON, or an SVG picture with the drawing inside.
+fn is_board(p: &str) -> bool {
+    let l = p.to_lowercase();
+    l.ends_with(".excalidraw") || l.ends_with(".excalidraw.svg")
+}
+
 /// Files of an Ansible repository: YAML, Jinja templates, ansible.cfg / ini inventories,
 /// and extensionless inventory files (`hosts`, anything below inventory/ or inventories/).
 fn is_ansible(p: &str) -> bool {
@@ -209,7 +215,7 @@ fn is_ci(p: &str) -> bool {
 }
 
 fn is_editable(p: &str) -> bool {
-    is_md(p) || is_ansible(p)
+    is_md(p) || is_board(p) || is_ansible(p)
 }
 
 fn require_md(rel: &str) -> Result<(), String> {
@@ -460,7 +466,7 @@ async fn list_files(root: String, ansible: Option<bool>) -> Result<Vec<String>, 
     let out = git(r, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
     let mut files: Vec<String> = out
         .split('\0')
-        .filter(|f| !f.is_empty() && (is_md(f) || is_ci(f) || (ansible && is_ansible(f))))
+        .filter(|f| !f.is_empty() && (is_md(f) || is_board(f) || is_ci(f) || (ansible && is_ansible(f))))
         .filter(|f| r.join(f).is_file())
         .map(|s| s.to_string())
         .collect();
@@ -739,7 +745,7 @@ async fn delete_folder(root: String, rel: String) -> Result<(), String> {
 
 fn file_arg(args: &[String], cwd: &Path) -> Option<String> {
     args.iter().skip(1).filter(|a| !a.starts_with('-')).map(|a| cwd.join(a))
-        .find(|p| p.is_file() && is_md(&p.to_string_lossy()))
+        .find(|p| p.is_file() && (is_md(&p.to_string_lossy()) || is_board(&p.to_string_lossy())))
         .map(|p| p.to_string_lossy().to_string())
 }
 
@@ -1631,6 +1637,43 @@ fn rel_to(dir: &str, target: &str) -> String {
     out.join("/")
 }
 
+/// Path of a Markdown link without its %XX escapes. Anything that is no valid escape stays.
+fn decode_link(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |k: usize| b.get(k).and_then(|c| (*c as char).to_digit(16));
+        if let (b'%', Some(h), Some(l)) = (b[i], hex(i + 1), hex(i + 2)) {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// Escapes the characters that would end or break a Markdown link.
+fn encode_link(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if " %()<>#?".contains(c) { out.push_str(&format!("%{:02X}", c as u32)); } else { out.push(c); }
+    }
+    out
+}
+
+/// Where a path is now after the given renames of files and folders, oldest first.
+fn follow_moves(path: &str, moves: &[(String, String)]) -> String {
+    let mut p = path.to_string();
+    for (from, to) in moves {
+        if p == *from { p = to.clone(); }
+        else if let Some(rest) = p.strip_prefix(from.as_str()).filter(|r| r.starts_with('/')) { p = format!("{to}{rest}"); }
+    }
+    p
+}
+
 /// Relative link targets in one line: (target text inside the parentheses).
 fn line_links(line: &str) -> Vec<String> {
     let mut out = vec![];
@@ -1657,8 +1700,9 @@ fn line_links(line: &str) -> Vec<String> {
 }
 
 #[tauri::command]
-async fn broken_links(root: String) -> Result<Vec<LinkFix>, String> {
+async fn broken_links(root: String, moves: Option<Vec<(String, String)>>) -> Result<Vec<LinkFix>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let moves = moves.unwrap_or_default(); // renames made in PellPad: only they reveal a new name
         let r = Path::new(&root);
         let all = git(r, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
         let files: Vec<&str> = all.split('\0').filter(|f| !f.is_empty() && r.join(f).is_file()).collect();
@@ -1682,15 +1726,17 @@ async fn broken_links(root: String) -> Result<Vec<LinkFix>, String> {
                         None => (target.as_str(), ""),
                     };
                     if path.is_empty() { continue; }
-                    let decoded = path.replace("%20", " ");
-                    if let Some(j) = join_rel(dir, &decoded) {
-                        if !j.is_empty() && r.join(&j).exists() { continue; }
-                    }
-                    let name = decoded.rsplit('/').next().unwrap_or(&decoded).to_lowercase();
-                    let Some(c) = by_name.get(&name) else { continue };
-                    if c.len() != 1 { continue; }
-                    let mut new = rel_to(dir, c[0]);
-                    if path.contains("%20") { new = new.replace(' ', "%20"); }
+                    let decoded = decode_link(path);
+                    let joined = join_rel(dir, &decoded).filter(|j| !j.is_empty());
+                    if joined.as_ref().is_some_and(|j| r.join(j).exists()) { continue; }
+                    let moved = joined.map(|j| (follow_moves(&j, &moves), j)).filter(|(to, j)| to != j && r.join(to).exists());
+                    let found = if let Some((to, _)) = moved { to } else {
+                        let name = decoded.rsplit('/').next().unwrap_or(&decoded).to_lowercase();
+                        let Some(c) = by_name.get(&name) else { continue };
+                        if c.len() != 1 { continue; }
+                        c[0].to_string()
+                    };
+                    let mut new = encode_link(&rel_to(dir, &found));
                     new.push_str(anchor);
                     if new != target {
                         fixes.push(LinkFix { file: f.to_string(), line: n + 1, old: target.clone(), new });
@@ -1717,7 +1763,7 @@ async fn fix_links(root: String, fixes: Vec<LinkFix>) -> Result<Vec<String>, Str
         for (file, list) in &by_file {
             let dir = file.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
             for fx in list {
-                let path = fx.old.split(['#', '?']).next().unwrap_or("").replace("%20", " ");
+                let path = decode_link(fx.old.split(['#', '?']).next().unwrap_or(""));
                 if let Some(j) = join_rel(dir, &path) {
                     if !j.is_empty() && !r.join(&j).exists() && safe_path(&root, &j).is_ok() && !gone.contains(&j) {
                         let tracked = run_git(r, &["ls-files", "--error-unmatch", "--", &j]).map(|o| o.ok).unwrap_or(false);
@@ -1725,7 +1771,7 @@ async fn fix_links(root: String, fixes: Vec<LinkFix>) -> Result<Vec<String>, Str
                     }
                 }
                 // ...and the file at its new place, so old and new land in the same commit.
-                let newp = fx.new.split(['#', '?']).next().unwrap_or("").replace("%20", " ");
+                let newp = decode_link(fx.new.split(['#', '?']).next().unwrap_or(""));
                 if let Some(j) = join_rel(dir, &newp) {
                     if !j.is_empty() && r.join(&j).is_file() && !gone.contains(&j) { gone.push(j); }
                 }
@@ -2102,6 +2148,40 @@ mod tests {
         assert_eq!(git(&bare, &["rev-list", "--count", "--all"]).unwrap().trim(), "2");
         assert_eq!(do_sync(&dir, None, true).unwrap().status.ahead, 0);
         for d in [&dir, &bare, &other] { fs::remove_dir_all(d).unwrap(); }
+    }
+
+    #[test]
+    fn links_follow_a_rename() {
+        let (dir, root) = test_repo("links");
+        let run = tauri::async_runtime::block_on::<std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<LinkFix>, String>>>>>;
+        fs::create_dir_all(dir.join("wiki")).unwrap();
+        fs::write(dir.join("wiki/a.md"), "![Plan](plan%20alt.excalidraw.svg) [x](b.md#teil)\n").unwrap();
+        fs::write(dir.join("wiki/plan alt.excalidraw.svg"), "<svg/>").unwrap();
+        fs::write(dir.join("wiki/b.md"), "b").unwrap();
+        commit_paths(&dir, "start", &["wiki"]).unwrap();
+        let mv = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let moves = vec![mv("wiki/plan alt.excalidraw.svg", "wiki/tmp.excalidraw.svg"), mv("wiki/tmp.excalidraw.svg", "bilder/plan (neu).excalidraw.svg"), mv("wiki/b.md", "wiki/c.md")];
+        for (a, b) in &moves { tauri::async_runtime::block_on(rename_file(root.clone(), a.clone(), b.clone())).unwrap(); }
+        assert!(run(Box::pin(broken_links(root.clone(), None))).unwrap().is_empty()); // new names are unknown
+        let fixes = run(Box::pin(broken_links(root.clone(), Some(moves)))).unwrap();
+        assert_eq!(fixes.iter().map(|f| f.new.as_str()).collect::<Vec<_>>(), ["../bilder/plan%20%28neu%29.excalidraw.svg", "c.md#teil"]);
+        tauri::async_runtime::block_on(fix_links(root.clone(), fixes)).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("wiki/a.md")).unwrap(), "![Plan](../bilder/plan%20%28neu%29.excalidraw.svg) [x](c.md#teil)\n");
+        assert!(run(Box::pin(broken_links(root, None))).unwrap().is_empty());
+        assert_eq!(follow_moves("alt/x.md", &[mv("alt", "neu")]), "neu/x.md");
+        assert_eq!(follow_moves("alter/x.md", &[mv("alt", "neu")]), "alter/x.md");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lists_and_saves_drawings() {
+        let (dir, root) = test_repo("board");
+        tauri::async_runtime::block_on(create_file(root.clone(), "plan.excalidraw.svg".into(), Some("<svg/>".into()))).unwrap();
+        fs::write(dir.join("a.excalidraw"), "{}").unwrap();
+        fs::write(dir.join("logo.svg"), "<svg/>").unwrap();
+        assert_eq!(tauri::async_runtime::block_on(list_files(root.clone(), None)).unwrap(), ["a.excalidraw", "plan.excalidraw.svg"]);
+        assert!(tauri::async_runtime::block_on(read_file(root, "logo.svg".into())).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

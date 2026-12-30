@@ -4,12 +4,14 @@
    Keys: k = e.key (letters, layout aware), c = e.code (digits/punctuation, layout independent). */
 
 const fmt = (name) => () => {
-  if (!state.current || state.plain) return;
+  if (!needMd()) return;
   restoreEditorSelection();
   vditor.vditor.toolbar.elements[name]?.children[0].dispatchEvent(new CustomEvent('click'));
 };
 const needFile = () => !!state.current;
-const needMd = () => !!state.current && !state.plain;
+const needText = () => needFile() && !state.board;
+const needMd = () => needText() && !state.plain;
+const needBoard = () => needRepoFile() && state.board;
 const needRepo = () => !!state.root && !state.single;
 const needRepoFile = () => needRepo() && needFile();
 
@@ -23,14 +25,15 @@ const COMMANDS = [
   { id: 'prev-tab', g: 'Datei', label: 'Vorheriger Tab', keys: { ctrl: 1, c: 'PageUp' }, show: 'Strg+Bild↑', when: () => state.tabs.length > 1, run: () => stepTab(-1) },
   { id: 'close-tab', g: 'Datei', label: 'Tab schließen', keys: { ctrl: 1, k: 'w' }, show: 'Strg+W', when: needFile, run: () => closeTab(state.current) },
   { id: 'save-all', g: 'Datei', label: 'Alle offenen Dateien speichern', when: () => dirtyFiles().length > 0, run: () => saveAll().then((ok) => ok && toast('Alles gespeichert')) },
-  { id: 'find', g: 'Datei', label: 'In der Datei suchen', keys: { ctrl: 1, k: 'f' }, show: 'Strg+F', when: needFile, run: () => openFind(false) },
-  { id: 'replace', g: 'Datei', label: 'Suchen und ersetzen', keys: { ctrl: 1, k: 'h' }, show: 'Strg+H', when: needFile, run: () => openFind(true) },
-  { id: 'find-next', g: 'Datei', label: 'Nächster Treffer', keys: { c: 'F3' }, show: 'F3', when: needFile, run: () => stepFind(1) },
-  { id: 'find-prev', g: 'Datei', label: 'Vorheriger Treffer', keys: { shift: 1, c: 'F3' }, show: 'Shift+F3', when: needFile, run: () => stepFind(-1) },
+  { id: 'find', g: 'Datei', label: 'In der Datei suchen', keys: { ctrl: 1, k: 'f' }, show: 'Strg+F', when: needText, run: () => openFind(false) },
+  { id: 'replace', g: 'Datei', label: 'Suchen und ersetzen', keys: { ctrl: 1, k: 'h' }, show: 'Strg+H', when: needText, run: () => openFind(true) },
+  { id: 'find-next', g: 'Datei', label: 'Nächster Treffer', keys: { c: 'F3' }, show: 'F3', when: needText, run: () => stepFind(1) },
+  { id: 'find-prev', g: 'Datei', label: 'Vorheriger Treffer', keys: { shift: 1, c: 'F3' }, show: 'Shift+F3', when: needText, run: () => stepFind(-1) },
   { id: 'print', g: 'Datei', label: 'Drucken oder als PDF speichern', keys: { ctrl: 1, alt: 1, k: 'd' }, show: 'Strg+Alt+D', when: needFile, run: () => printFile() },
   { id: 'new', g: 'Datei', label: 'Neue Datei', keys: { ctrl: 1, k: 'n' }, show: 'Strg+N', when: needRepo, run: () => newFile() },
   { id: 'check-links', g: 'Datei', label: 'Links prüfen und reparieren', when: needRepo, run: () => checkLinks({ quiet: false }) },
   { id: 'new-folder', g: 'Datei', label: 'Neuer Ordner', keys: { ctrl: 1, shift: 1, k: 'n' }, show: 'Strg+Shift+N', when: needRepo, run: () => newFolder() },
+  { id: 'new-board', g: 'Datei', label: 'Neue Zeichnung', when: needRepo, run: () => newBoard() },
   { id: 'template', g: 'Datei', label: 'Aus Vorlage anlegen (Ansible, Workflow)', when: needRepo, run: () => newFromTemplate() },
   { id: 'quick-note', g: 'Datei', label: 'Schnellnotiz', keys: { ctrl: 1, alt: 1, k: 'n' }, show: 'Strg+Alt+N', when: needRepo, run: () => quickNote() },
   { id: 'rename', g: 'Datei', label: 'Datei umbenennen oder verschieben', keys: { c: 'F2' }, show: 'F2', when: needRepoFile, run: () => renameFile(state.current) },
@@ -80,6 +83,11 @@ const COMMANDS = [
   { id: 'codeblock', g: 'Format', label: 'Code-Block', keys: { ctrl: 1, alt: 1, k: 'c' }, show: 'Strg+Alt+C', when: needMd, editor: 1, run: fmt('code') },
   { id: 'table', g: 'Format', label: 'Tabelle', keys: { ctrl: 1, alt: 1, k: 't' }, show: 'Strg+Alt+T', when: needMd, editor: 1, run: fmt('table') },
   { id: 'line', g: 'Format', label: 'Trennlinie', when: needMd, run: fmt('line') },
+
+  // Zeichnung
+  { id: 'board-card', g: 'Zeichnung', label: 'Seite als Karte einfügen', when: needBoard, run: () => boardAddPage() },
+  { id: 'board-link', g: 'Zeichnung', label: 'Auswahl mit Seite verlinken', when: needBoard, run: () => boardLinkPage() },
+  { id: 'board-embed', g: 'Zeichnung', label: 'Zeichnung in Seite einfügen', when: needBoard, run: () => boardIntoPage() },
   { id: 'slash', g: 'Format', label: 'Block einfügen (Slash-Menü)', show: '/ am Zeilenanfang', when: () => false, run: () => {} },
 ];
 
@@ -130,6 +138,8 @@ document.addEventListener('keydown', (e) => {
   if (!cmd) return;
   // Formatting keys only apply while typing in the Markdown editor.
   if (cmd.editor && !e.target.closest?.('.vditor')) return;
+  // Excalidraw has its own search.
+  if (state.board && ['find', 'replace'].includes(cmd.id) && e.target.closest?.('#board')) return;
   e.preventDefault(); e.stopPropagation();
   if (!cmd.when || cmd.when()) cmd.run();
 }, true);

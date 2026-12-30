@@ -12,7 +12,7 @@ function findRe() {
 }
 
 function collectHits(re) {
-  if (!re) return [];
+  if (!re || state.board) return [];
   if (state.plain || state.code) return [...editorValue().matchAll(re)].map((m) => ({ a: m.index, b: m.index + m[0].length }));
   const out = [];
   for (const block of mdRoot().children) {
@@ -83,7 +83,7 @@ function runFind({ keep = true, reveal = false } = {}) {
 const findRefresh = debounce(() => runFind(), 120);
 
 function openFind(replace) {
-  if (!state.current) return;
+  if (!state.current || state.board) return;
   const sel = state.plain ? $('#plain').value.slice($('#plain').selectionStart, $('#plain').selectionEnd)
     : state.code ? codeEditor().view.state.sliceDoc(codeEditor().view.state.selection.main.from, codeEditor().view.state.selection.main.to)
     : getSelection().toString();
@@ -165,6 +165,10 @@ window.addEventListener('resize', findRefresh);
 async function buildPrint() {
   const box = $('#print');
   box.innerHTML = '';
+  if (state.board) {
+    box.className = 'drawing'; box.append(await boardPicture(state.current, editorValue()));
+    return;
+  }
   if (state.plain || state.code) {
     box.className = 'raw'; box.textContent = editorValue();
     return;

@@ -29,6 +29,7 @@ PellPad ist ein Projekt von **Pellenz Connect e.V.** und als Open Source unter d
 
 - **Live-Markdown:** Überschriften, Listen, Tabellen, Aufgaben, Code, Formeln und Diagramme erscheinen beim Tippen so, wie sie später aussehen. Die Datei bleibt sauberes Markdown.
 - **Slash-Befehle:** Tippe `/` in einer leeren Zeile und füge Tabellen, Code-Blöcke, Bilder, Links und mehr ein.
+- **Zeichnungen:** Freie Flächen mit [Excalidraw](https://github.com/excalidraw/excalidraw) für Skizzen und Pläne. Sie lassen sich in Seiten einbetten, und Seiten liegen als Karten auf der Zeichnung.
 - **Git ohne Terminal:** Speichern ist ein Commit, Synchronisieren passiert gebündelt nach einer kurzen Pause oder per Klick. Konflikte zeigt PellPad nebeneinander an.
 - **Zusammenarbeit:** Änderungen anderer werden automatisch geholt. Wer nicht direkt schreiben darf, arbeitet auf einem eigenen Branch und stellt einen Pull Request. Das klappt mit GitHub, GitHub Enterprise, GitLab, Gitea und Forgejo.
 - **Verlauf:** Jede Datei hat ihre Versionen. Ältere Stände ansehen und mit einem Klick zurückholen.
@@ -84,6 +85,7 @@ npx tauri dev
 | `src-tauri/tauri.conf.json` | App-, Installer- und Updater-Konfiguration |
 | `src-tauri/installer/` | NSIS-Hooks, die bei Bedarf Git mitinstallieren |
 | `src/` | Oberfläche: `app.js` (Kern), `git.js`, `review.js` (Pull Requests), `ansible.js`, `commands.js`, `settings.js`, `update.js` |
+| `src/vendor/excalidraw/` | Zeichnungen: [Excalidraw](https://github.com/excalidraw/excalidraw) (MIT), gebündelt mit `npm run build:board` aus `board-entry.jsx` |
 | `src/vendor/vditor/` | Markdown-Editor [Vditor](https://github.com/Vanessa219/vditor) (MIT) |
 | `src/lib/cm.js` | Gebündelter [CodeMirror](https://codemirror.net)-Editor für YAML und Ansible |
 | `src/sample/` | Das Beispiel-Repo, das beim ersten Start angelegt wird |
@@ -106,4 +108,4 @@ Fehler und Ideen gerne als [Issue](https://github.com/Pellenz-Connect-e-V/PellPa
 
 PellPad steht unter der [MIT-Lizenz](LICENSE). Copyright © 2026 Pellenz Connect e.V.
 
-Mitgelieferte Bibliotheken behalten ihre eigenen Lizenzen, unter anderem Tauri (MIT/Apache-2.0), Vditor (MIT), CodeMirror (MIT), Phosphor Icons (MIT), die Schrift Geist (OFL) und Git für Windows (GPL-2.0, als eigenständiges Programm mitgeliefert).
+Mitgelieferte Bibliotheken behalten ihre eigenen Lizenzen, unter anderem Tauri (MIT/Apache-2.0), Vditor (MIT), CodeMirror (MIT), Excalidraw (MIT, alle Texte in [LICENSES.txt](src/vendor/excalidraw/LICENSES.txt)), Phosphor Icons (MIT), die Schrift Geist (OFL) und Git für Windows (GPL-2.0, als eigenständiges Programm mitgeliefert).

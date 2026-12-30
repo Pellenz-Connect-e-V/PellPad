@@ -7,7 +7,7 @@ const SLASH_GROUPS = {
   md: [
     ['Überschriften', { h1: 'text-h-one', h2: 'text-h-two', h3: 'text-h-three' }],
     ['Listen', { liste: 'list-bullets', nummer: 'list-numbers', aufgabe: 'list-checks' }],
-    ['Blöcke', { tabelle: 'table', code: 'code-block', zitat: 'quotes', hinweis: 'info', diagramm: 'graph', formel: 'function', linie: 'minus' }],
+    ['Blöcke', { tabelle: 'table', code: 'code-block', zitat: 'quotes', hinweis: 'info', diagramm: 'graph', zeichnung: 'scribble-loop', formel: 'function', linie: 'minus' }],
     ['Einfügen', { link: 'link', bild: 'image', datum: 'calendar-blank', fussnote: 'note', inhalt: 'list-magnifying-glass' }],
   ],
   workflow: [

@@ -107,7 +107,7 @@ async function openSettings(tab = 'look') {
         <a href="#" data-url="${REPO_URL}">Quellcode auf GitHub</a>
         <a href="#" data-url="${REPO_URL}/issues">Fehler melden</a>
       </div>
-      <div class="help">Enthält Tauri (MIT/Apache-2.0), Vditor (MIT), CodeMirror (MIT), Phosphor Icons (MIT) und die Schrift Geist (OFL). Git für Windows (GPL-2.0) wird als eigenständiges Programm mitgeliefert.</div>`,
+      <div class="help">Enthält Tauri (MIT/Apache-2.0), Vditor (MIT), CodeMirror (MIT), Excalidraw (MIT, <a href="#" data-url="${REPO_URL}/blob/main/src/vendor/excalidraw/LICENSES.txt">alle Lizenztexte</a>), Phosphor Icons (MIT) und die Schrift Geist (OFL). Git für Windows (GPL-2.0) wird als eigenständiges Programm mitgeliefert.</div>`,
   };
 
   const body = `<div class="set">
