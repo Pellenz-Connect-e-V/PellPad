@@ -13,8 +13,10 @@ const trim = {
     b.onResolve({ filter: /\/locales\// }, (a) => (/\/(de-DE|en)-/.test(a.path) ? null : { path: 'none', namespace: 'locale' }));
     b.onLoad({ filter: /.*/, namespace: 'locale' }, () => ({ contents: 'export default {}' }));
     // Never load fonts from the internet: missing characters use a system font.
+    // Excalidraw's own Firebase config (with its public API key) is unused here: leave it out.
     b.onLoad({ filter: /excalidraw[\\/]dist[\\/]prod[\\/][^\\/]+\.js$/ }, (a) => ({
-      contents: fs.readFileSync(a.path, 'utf8').replaceAll('https://esm.sh/', 'http://localhost/none/'), loader: 'js',
+      contents: fs.readFileSync(a.path, 'utf8').replaceAll('https://esm.sh/', 'http://localhost/none/')
+        .replace(/VITE_APP_FIREBASE_CONFIG:\s*'[^']*'/g, "VITE_APP_FIREBASE_CONFIG:'{}'"), loader: 'js',
     }));
   },
 };
@@ -48,6 +50,7 @@ const blocks = [...byText].map(([text, names]) => [[...new Set(names)].sort(), t
 fs.writeFileSync(`${out}/LICENSES.txt`, `Dieser Ordner enthält Excalidraw (MIT, https://github.com/excalidraw/excalidraw) und die Bibliotheken\nund Schriften, die es braucht. PellPad hat daran nur Sprachen, Schriften und Adressen angepasst.\n\n`
   + blocks.map(([names, text]) => `${line}\n${names.join('\n')}\n${line}\n\n${text}\n\n`).join('') + `${line}\n${fs.readFileSync('licenses/fonts.txt', 'utf8').replace(/\r/g, '')}`);
 
+for (const f of Object.keys(r.metafile.outputs)) if (/AIza[\w-]{35}/.test(fs.readFileSync(f, 'latin1'))) throw new Error(`API-Schlüssel im Bundle: ${f}`);
 const sizes = Object.entries(r.metafile.outputs).map(([f, o]) => [f, o.bytes]).sort((a, b) => b[1] - a[1]);
 console.log(sizes.length, 'Dateien,', Math.round(sizes.reduce((s, x) => s + x[1], 0) / 1024), 'KB');
 for (const [f, n] of sizes.slice(0, 12)) console.log(' ', Math.round(n / 1024), 'KB', f);

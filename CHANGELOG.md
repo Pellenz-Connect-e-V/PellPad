@@ -2,6 +2,13 @@
 
 Alle Änderungen an PellPad, die neueste Version zuerst. Der Abschnitt einer Version erscheint im Update-Dialog und nach dem Update unter „Was ist neu“.
 
+## [0.1.9] - 2026-12-30
+
+### Sicherheit
+
+- Drei Pakete, die Excalidraw für Zeichnungen mitbringt, sind aktualisiert. Damit sind bekannte Sicherheitslücken darin geschlossen.
+- Nicht benötigte Zugangsdaten für die Online-Dienste von Excalidraw sind entfernt. PellPad hat sie nie verwendet.
+
 ## [0.1.8] - 2026-12-30
 
 ### Neu
